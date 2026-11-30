@@ -1,0 +1,101 @@
+import type { NextFunction, Request, Response } from 'express';
+
+import { approveInstallmentPayment, createInstallmentPayment, listPendingPayments, rejectPendingPayment } from './payments.repository.js';
+import { createPaymentSchema, listPendingPaymentsSchema, paymentApprovalParamsSchema, paymentParamsSchema, rejectPaymentSchema } from './payments.schemas.js';
+
+export async function rejectPendingPaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    if (req.auth.role !== 'ADMIN') {
+      res.status(403).json({ success: false, message: 'Solo un administrador puede rechazar pagos.' });
+      return;
+    }
+    const { paymentId } = paymentApprovalParamsSchema.parse(req.params);
+    const { reason } = rejectPaymentSchema.parse(req.body);
+    const result = await rejectPendingPayment(req.auth.companyId, req.auth.id, paymentId, reason);
+    if (result.kind === 'not_found') {
+      res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+      return;
+    }
+    if (result.kind === 'conflict') {
+      res.status(409).json({ success: false, message: 'Solo se pueden rechazar pagos pendientes.' });
+      return;
+    }
+    res.status(200).json({ success: true, data: result.payment, replayed: result.replayed });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listPendingPaymentsController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    if (req.auth.role !== 'ADMIN') {
+      res.status(403).json({ success: false, message: 'Solo un administrador puede consultar pagos pendientes.' });
+      return;
+    }
+    const result = await listPendingPayments(req.auth.companyId, listPendingPaymentsSchema.parse(req.query));
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function approveInstallmentPaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    if (req.auth.role !== 'ADMIN') {
+      res.status(403).json({ success: false, message: 'Solo un administrador puede aprobar pagos.' });
+      return;
+    }
+    const { paymentId } = paymentApprovalParamsSchema.parse(req.params);
+    const result = await approveInstallmentPayment(req.auth.companyId, req.auth.id, paymentId);
+    if (result.kind === 'not_found') {
+      res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+      return;
+    }
+    if (result.kind === 'conflict') {
+      res.status(409).json({ success: false, message: result.message });
+      return;
+    }
+    res.status(200).json({ success: true, data: { ...result.payment, allocationStatus: 'FINAL' }, replayed: result.replayed });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function createInstallmentPaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    const params = paymentParamsSchema.parse(req.params);
+    const input = createPaymentSchema.parse(req.body);
+    const result = await createInstallmentPayment(req.auth.companyId, req.auth.id, params.loanId, params.installmentId, input);
+    if (result.kind === 'not_found') {
+      res.status(404).json({ success: false, message: 'Préstamo o cuota no encontrada.' });
+      return;
+    }
+    if (result.kind === 'conflict') {
+      res.status(409).json({ success: false, message: result.message });
+      return;
+    }
+    res.status(result.replayed ? 200 : 201).json({
+      success: true,
+      data: { ...result.payment, allocationStatus: result.payment.status === 'PENDING' ? 'PROVISIONAL' : 'FINAL' },
+      replayed: result.replayed
+    });
+  } catch (error) {
+    next(error);
+  }
+}

@@ -1,14 +1,13 @@
-
 import { pool } from '../../infrastructure/database/connection.js';
 
 import type {
   DashboardSummaryParams,
-  DashboardFinancialSummary
+  DashboardFinancialQueryResult
 } from './dashboard.types.js';
 
 export async function getFinancialSummary(
   params: DashboardSummaryParams
-): Promise<DashboardFinancialSummary> {
+): Promise<DashboardFinancialQueryResult> {
   const result = await pool.query(
     `
     WITH confirmed_allocations AS (
@@ -96,6 +95,24 @@ export async function getFinancialSummary(
         AND ($3::date IS NULL OR disbursement_date <= $3::date)
     ),
 
+    capital_distribution AS (
+      SELECT
+        COALESCE(SUM(li.principal_amount + li.interest_amount), 0)
+          AS capital_invested_with_interest
+      FROM loans l
+      INNER JOIN loan_installments li
+        ON li.company_id = l.company_id
+        AND li.loan_id = l.id
+        AND li.status <> 'CANCELLED'
+      WHERE l.company_id = $1
+        AND l.disbursement_date IS NOT NULL
+        AND l.disbursement_date <=
+            (NOW() AT TIME ZONE 'America/Lima')::date
+        AND l.status <> 'CANCELLED'
+        AND ($2::date IS NULL OR l.disbursement_date >= $2::date)
+        AND ($3::date IS NULL OR l.disbursement_date <= $3::date)
+    ),
+
     collections AS (
       SELECT
         COALESCE(SUM(amount), 0) AS total_collected
@@ -134,12 +151,15 @@ export async function getFinancialSummary(
 
       f.capital_pending + f.interest_pending AS "totalPending",
 
-      f.overdue_amount AS "overdueAmount"
+      f.overdue_amount AS "overdueAmount",
+
+      cd.capital_invested_with_interest AS "capitalInvestedWithInterest"
 
     FROM disbursements d
     CROSS JOIN collections c
     CROSS JOIN collection_breakdown cb
     CROSS JOIN financial f
+    CROSS JOIN capital_distribution cd
     `,
     [
       params.companyId,

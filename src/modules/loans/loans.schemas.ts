@@ -51,3 +51,30 @@ export const createLoanSchema = z.object({
 });
 
 export type CreateLoanInput = z.infer<typeof createLoanSchema>;
+
+const positiveInteger = z.string().regex(/^[1-9]\d*$/).transform(Number);
+
+export const listLoansSchema = z.object({
+  page: positiveInteger.pipe(z.number().int().max(1000000)).default(1),
+  limit: positiveInteger.pipe(z.number().int().max(100)).default(20),
+  search: z.string().trim().max(301).optional()
+}).strict();
+
+export type ListLoansInput = z.infer<typeof listLoansSchema>;
+
+export const listOverdueLoansSchema = z.object({
+  date: dateSchema.optional(),
+  from: dateSchema.optional(),
+  to: dateSchema.optional(),
+  page: positiveInteger.pipe(z.number().int().max(1000000)).default(1),
+  limit: positiveInteger.pipe(z.number().int().max(100)).default(20)
+}).strict().superRefine((value, context) => {
+  if ((value.date && (value.from || value.to)) || (!value.date && (!value.from || !value.to))) {
+    context.addIssue({ code: 'custom', message: 'Indica una fecha o un rango completo, sin combinarlos.' });
+  }
+  if (value.from && value.to && value.from > value.to) {
+    context.addIssue({ code: 'custom', path: ['to'], message: 'La fecha final debe ser igual o posterior a la inicial.' });
+  }
+});
+
+export type ListOverdueLoansInput = z.infer<typeof listOverdueLoansSchema>;

@@ -1,8 +1,37 @@
 import type { NextFunction, Request, Response } from 'express';
 
 import { createLoan } from './loans.repository.js';
+import { listLoans } from './loans.list.repository.js';
+import { listOverdueLoans } from './loans.overdue.repository.js';
 import { generateLoanSchedule } from './loans.schedule.js';
-import { createLoanSchema } from './loans.schemas.js';
+import { createLoanSchema, listLoansSchema, listOverdueLoansSchema } from './loans.schemas.js';
+
+export async function listOverdueLoansController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    const result = await listOverdueLoans(req.auth.companyId, listOverdueLoansSchema.parse(req.query));
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listLoansController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    const input = listLoansSchema.parse(req.query);
+    const result = await listLoans(req.auth.companyId, input);
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+}
 
 export async function createLoanController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {

@@ -1,0 +1,362 @@
+import type { PoolClient } from 'pg';
+
+import { pool } from '../../infrastructure/database/connection.js';
+import type { CreatePaymentInput, ListPendingPaymentsInput } from './payments.schemas.js';
+
+export async function listPendingPayments(companyId: string, input: ListPendingPaymentsInput) {
+  const result = await pool.query(
+    `WITH filtered AS (
+       SELECT p.id, p.loan_id AS "loanId", l.code AS "loanCode", p.customer_id AS "customerId",
+         c.first_names AS "firstNames", c.last_names AS "lastNames", pa.installment_id AS "installmentId",
+         li.installment_number AS "installmentNumber", li.due_date::text AS "dueDate", p.amount::text AS amount,
+         p.payment_method AS "paymentMethod", p.reference, p.observations, p.payment_date AS "paymentDate",
+         p.received_by_user_id AS "receivedByUserId", u.full_name AS "receivedByName", p.status
+       FROM payments p
+       JOIN loans l ON l.company_id = p.company_id AND l.id = p.loan_id
+       JOIN customers c ON c.company_id = p.company_id AND c.id = p.customer_id
+       JOIN users u ON u.company_id = p.company_id AND u.id = p.received_by_user_id
+       JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.payment_id = p.id AND pa.loan_id = p.loan_id
+       JOIN loan_installments li ON li.company_id = pa.company_id AND li.loan_id = pa.loan_id AND li.id = pa.installment_id
+       WHERE p.company_id = $1 AND p.status = 'PENDING'
+     )
+     SELECT (SELECT COUNT(*)::text FROM filtered) AS total, page.*
+     FROM (SELECT 1) anchor
+     LEFT JOIN LATERAL (
+       SELECT * FROM filtered ORDER BY "paymentDate", id LIMIT $2 OFFSET $3
+     ) page ON TRUE
+     ORDER BY page."paymentDate", page.id`,
+    [companyId, input.limit, (input.page - 1) * input.limit]
+  );
+  const total = Number(result.rows[0].total);
+  return {
+    data: result.rows.filter(row => row.id !== null).map(({ total: _total, ...payment }) => payment),
+    pagination: { page: input.page, limit: input.limit, total, totalPages: Math.ceil(total / input.limit) }
+  };
+}
+
+async function getPaymentBalance(client: PoolClient, companyId: string, loanId: string, installmentId: string, amount: string | number) {
+  const result = await client.query(
+    `WITH paid AS (
+       SELECT COALESCE(SUM(pa.principal_amount), 0) AS principal,
+              COALESCE(SUM(pa.interest_amount), 0) AS interest,
+              COALESCE(BOOL_OR(p.payment_date > statement_timestamp()), false) AS has_future_payment
+       FROM payment_allocations pa
+       JOIN payments p ON p.company_id = pa.company_id AND p.id = pa.payment_id AND p.loan_id = pa.loan_id
+       WHERE pa.company_id = $1 AND pa.loan_id = $2 AND pa.installment_id = $3 AND p.status = 'CONFIRMED'
+     ), remaining AS (
+       SELECT GREATEST(li.principal_amount - paid.principal, 0) AS principal,
+              GREATEST(li.interest_amount - paid.interest, 0) AS interest, paid.has_future_payment
+       FROM loan_installments li CROSS JOIN paid
+       WHERE li.company_id = $1 AND li.loan_id = $2 AND li.id = $3
+     )
+     SELECT (principal + interest)::text AS total,
+       $4::numeric <= principal + interest AS fits, (principal + interest = 0) AS settled, has_future_payment,
+       LEAST($4::numeric, interest)::text AS interest_allocation,
+       ($4::numeric - LEAST($4::numeric, interest))::text AS principal_allocation
+     FROM remaining`,
+    [companyId, loanId, installmentId, amount]
+  );
+  return result.rows[0];
+}
+
+async function findExistingPayment(
+  client: PoolClient,
+  companyId: string,
+  userId: string,
+  loanId: string,
+  installmentId: string,
+  input: CreatePaymentInput
+) {
+  const result = await client.query(
+    `SELECT p.id, p.loan_id AS "loanId", p.customer_id AS "customerId",
+       pa.installment_id AS "installmentId", p.amount::text AS amount,
+       pa.principal_amount::text AS "principalAmount", pa.interest_amount::text AS "interestAmount",
+       p.payment_method AS "paymentMethod", p.reference, p.observations,
+      p.payment_date AS "paymentDate", p.status, p.approved_at AS "approvedAt",
+      p.approved_by_user_id AS "approvedByUserId",
+       li.paid_amount::text AS "installmentPaidAmount",
+       (li.total_amount - li.paid_amount)::text AS "installmentOutstandingAmount",
+       li.status AS "installmentStatus", l.status AS "loanStatus",
+       (p.company_id = $2 AND p.received_by_user_id = $3 AND p.loan_id = $4
+        AND pa.installment_id = $5 AND p.amount = $6::numeric AND p.payment_method = $7
+        AND p.reference IS NOT DISTINCT FROM $8 AND p.observations IS NOT DISTINCT FROM $9
+        AND p.status IN ('PENDING', 'CONFIRMED')
+        AND (SELECT COUNT(*) FROM payment_allocations all_pa
+             WHERE all_pa.company_id = p.company_id AND all_pa.payment_id = p.id) = 1) AS matches
+     FROM payments p
+     LEFT JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.payment_id = p.id
+       AND pa.loan_id = p.loan_id AND pa.installment_id = $5
+     LEFT JOIN loan_installments li ON li.company_id = pa.company_id AND li.loan_id = pa.loan_id AND li.id = pa.installment_id
+     LEFT JOIN loans l ON l.company_id = p.company_id AND l.id = p.loan_id
+     WHERE p.id = $1`,
+    [input.paymentId, companyId, userId, loanId, installmentId, input.amount,
+      input.paymentMethod, input.reference ?? null, input.observations ?? null]
+  );
+  return result.rows[0] ?? null;
+}
+
+export async function createInstallmentPayment(
+  companyId: string,
+  userId: string,
+  loanId: string,
+  installmentId: string,
+  input: CreatePaymentInput
+) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const loanResult = await client.query(
+      `SELECT customer_id, status, disbursement_date,
+        disbursement_date <= (statement_timestamp() AT TIME ZONE 'America/Lima')::date AS disbursed
+       FROM loans WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+      [companyId, loanId]
+    );
+    if (!loanResult.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+    const installmentResult = await client.query(
+      `SELECT id, status FROM loan_installments
+       WHERE company_id = $1 AND loan_id = $2 AND id = $3 FOR UPDATE`,
+      [companyId, loanId, installmentId]
+    );
+    if (!installmentResult.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+
+    const existing = await findExistingPayment(client, companyId, userId, loanId, installmentId, input);
+    if (existing) {
+      await client.query('COMMIT');
+      if (!existing.matches) return { kind: 'conflict' as const, message: 'El identificador del pago ya está en uso.' };
+      const { matches: _matches, ...payment } = existing;
+      return { kind: 'created' as const, payment, replayed: true };
+    }
+
+    const loan = loanResult.rows[0];
+    if (loan.status === 'PAID') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo ya está pagado.' };
+    }
+    if (loan.status === 'CANCELLED') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo está cancelado y no admite pagos.' };
+    }
+    if (!['ACTIVE', 'OVERDUE'].includes(loan.status) || !loan.disbursed) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo debe estar activo y desembolsado para registrar pagos.' };
+    }
+    if (installmentResult.rows[0].status === 'CANCELLED') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'La cuota está cancelada y no admite pagos.' };
+    }
+
+    const amounts = await getPaymentBalance(client, companyId, loanId, installmentId, input.amount);
+    if (amounts.has_future_payment) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'La cuota tiene pagos confirmados con fecha futura; revísalos antes de registrar otro pago.' };
+    }
+    if (amounts.settled) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'La cuota ya está pagada.' };
+    }
+    if (!amounts.fits) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: `El pago excede el saldo pendiente de ${amounts.total}.` };
+    }
+
+    const inserted = await client.query(
+      `INSERT INTO payments (id, company_id, loan_id, customer_id, amount, payment_method, reference, observations, received_by_user_id, payment_date, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(), 'PENDING')
+       ON CONFLICT (id) DO NOTHING RETURNING id`,
+      [input.paymentId, companyId, loanId, loan.customer_id, input.amount, input.paymentMethod,
+        input.reference ?? null, input.observations ?? null, userId]
+    );
+    if (!inserted.rowCount) {
+      const raced = await findExistingPayment(client, companyId, userId, loanId, installmentId, input);
+      await client.query('COMMIT');
+      if (!raced?.matches) return { kind: 'conflict' as const, message: 'El identificador del pago ya está en uso.' };
+      const { matches: _matches, ...payment } = raced;
+      return { kind: 'created' as const, payment, replayed: true };
+    }
+    await client.query(
+      `INSERT INTO payment_allocations (company_id, payment_id, loan_id, installment_id, principal_amount, interest_amount)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [companyId, input.paymentId, loanId, installmentId, amounts.principal_allocation, amounts.interest_allocation]
+    );
+    const payment = await findExistingPayment(client, companyId, userId, loanId, installmentId, input);
+    if (!payment?.matches) throw new Error('No se pudo recuperar el pago registrado.');
+    await client.query('COMMIT');
+    const { matches: _matches, ...createdPayment } = payment;
+    return { kind: 'created' as const, payment: createdPayment, replayed: false };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function approveInstallmentPayment(companyId: string, approverId: string, paymentId: string) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const target = await client.query(
+      `SELECT p.loan_id, pa.installment_id
+       FROM payments p
+       JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.payment_id = p.id AND pa.loan_id = p.loan_id
+       WHERE p.company_id = $1 AND p.id = $2
+         AND (SELECT COUNT(*) FROM payment_allocations all_pa
+              WHERE all_pa.company_id = p.company_id AND all_pa.payment_id = p.id) = 1`,
+      [companyId, paymentId]
+    );
+    if (!target.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+    const { loan_id: loanId, installment_id: installmentId } = target.rows[0];
+    const loan = await client.query(
+      `SELECT status, disbursement_date <= (statement_timestamp() AT TIME ZONE 'America/Lima')::date AS disbursed
+       FROM loans WHERE company_id = $1 AND id = $2 FOR UPDATE`, [companyId, loanId]
+    );
+    const installment = await client.query(
+      `SELECT status FROM loan_installments WHERE company_id = $1 AND loan_id = $2 AND id = $3 FOR UPDATE`,
+      [companyId, loanId, installmentId]
+    );
+    const payment = await client.query(
+      `SELECT id, amount::text, status, approved_at, approved_by_user_id
+       FROM payments WHERE company_id = $1 AND loan_id = $2 AND id = $3 FOR UPDATE`,
+      [companyId, loanId, paymentId]
+    );
+    if (!loan.rowCount || !installment.rowCount || !payment.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+    if (payment.rows[0].status === 'CONFIRMED' && payment.rows[0].approved_at) {
+      const current = await getApprovedPayment(client, companyId, paymentId);
+      await client.query('COMMIT');
+      return { kind: 'approved' as const, payment: current, replayed: true };
+    }
+    if (payment.rows[0].status !== 'PENDING') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El pago no está pendiente de aprobación.' };
+    }
+    if (!['ACTIVE', 'OVERDUE'].includes(loan.rows[0].status) || !loan.rows[0].disbursed || installment.rows[0].status === 'CANCELLED') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo debe estar activo y desembolsado y la cuota no debe estar cancelada.' };
+    }
+    const amounts = await getPaymentBalance(client, companyId, loanId, installmentId, payment.rows[0].amount);
+    if (amounts.has_future_payment) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'La cuota tiene pagos confirmados con fecha futura; revísalos antes de aprobar.' };
+    }
+    if (!amounts.fits) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: `El pago excede el saldo pendiente actual de ${amounts.total}.` };
+    }
+    await client.query(
+      `UPDATE payment_allocations SET principal_amount = $4, interest_amount = $5
+       WHERE company_id = $1 AND payment_id = $2 AND installment_id = $3`,
+      [companyId, paymentId, installmentId, amounts.principal_allocation, amounts.interest_allocation]
+    );
+    await client.query(
+      `UPDATE payments SET status = 'CONFIRMED', approved_at = clock_timestamp(), approved_by_user_id = $3, updated_at = NOW()
+       WHERE company_id = $1 AND id = $2`, [companyId, paymentId, approverId]
+    );
+    await client.query(
+      `UPDATE loan_installments SET paid_amount = total_amount - ($4::numeric - $5::numeric),
+       status = CASE WHEN $4::numeric = $5::numeric THEN 'PAID' ELSE 'PARTIAL' END, updated_at = NOW()
+       WHERE company_id = $1 AND loan_id = $2 AND id = $3`,
+      [companyId, loanId, installmentId, amounts.total, payment.rows[0].amount]
+    );
+    await client.query(
+      `WITH balances AS (
+         SELECT li.due_date,
+           GREATEST(li.principal_amount - COALESCE(SUM(pa.principal_amount) FILTER (WHERE p.status = 'CONFIRMED' AND p.payment_date <= statement_timestamp()), 0), 0) +
+           GREATEST(li.interest_amount - COALESCE(SUM(pa.interest_amount) FILTER (WHERE p.status = 'CONFIRMED' AND p.payment_date <= statement_timestamp()), 0), 0) AS remaining
+         FROM loan_installments li
+         LEFT JOIN payment_allocations pa ON pa.company_id = li.company_id AND pa.loan_id = li.loan_id AND pa.installment_id = li.id
+         LEFT JOIN payments p ON p.company_id = pa.company_id AND p.id = pa.payment_id AND p.loan_id = pa.loan_id
+         WHERE li.company_id = $1 AND li.loan_id = $2 AND li.status <> 'CANCELLED'
+         GROUP BY li.id
+       )
+       UPDATE loans SET status = CASE
+         WHEN NOT EXISTS (SELECT 1 FROM balances WHERE remaining > 0) THEN 'PAID'
+         WHEN EXISTS (SELECT 1 FROM balances WHERE remaining > 0 AND due_date < (statement_timestamp() AT TIME ZONE 'America/Lima')::date) THEN 'OVERDUE'
+         ELSE 'ACTIVE' END, updated_at = NOW()
+       WHERE company_id = $1 AND id = $2`, [companyId, loanId]
+    );
+    const current = await getApprovedPayment(client, companyId, paymentId);
+    await client.query('COMMIT');
+    return { kind: 'approved' as const, payment: current, replayed: false };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function rejectPendingPayment(companyId: string, userId: string, paymentId: string, reason: string) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      `SELECT id, status, voided_by_user_id, void_reason, approved_at
+       FROM payments WHERE company_id = $1 AND id = $2 FOR UPDATE`, [companyId, paymentId]
+    );
+    if (!existing.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+    const payment = existing.rows[0];
+    if (payment.status === 'VOIDED' && payment.approved_at === null && payment.voided_by_user_id === userId && payment.void_reason === reason) {
+      const current = await getRejectedPayment(client, companyId, paymentId);
+      await client.query('COMMIT');
+      return { kind: 'rejected' as const, payment: current, replayed: true };
+    }
+    if (payment.status !== 'PENDING') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const };
+    }
+    const updated = await client.query(
+      `UPDATE payments SET status = 'VOIDED', voided_at = clock_timestamp(),
+         voided_by_user_id = $3, void_reason = $4, updated_at = NOW()
+       WHERE company_id = $1 AND id = $2
+       RETURNING id, status, voided_at AS "voidedAt", voided_by_user_id AS "voidedByUserId", void_reason AS "voidReason"`,
+      [companyId, paymentId, userId, reason]
+    );
+    await client.query('COMMIT');
+    return { kind: 'rejected' as const, payment: updated.rows[0], replayed: false };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function getRejectedPayment(client: PoolClient, companyId: string, paymentId: string) {
+  const result = await client.query(
+    `SELECT id, status, voided_at AS "voidedAt", voided_by_user_id AS "voidedByUserId", void_reason AS "voidReason"
+     FROM payments WHERE company_id = $1 AND id = $2`, [companyId, paymentId]
+  );
+  return result.rows[0];
+}
+
+async function getApprovedPayment(client: PoolClient, companyId: string, paymentId: string) {
+  const result = await client.query(
+    `SELECT p.id, p.loan_id AS "loanId", p.customer_id AS "customerId", pa.installment_id AS "installmentId",
+       p.amount::text AS amount, pa.principal_amount::text AS "principalAmount", pa.interest_amount::text AS "interestAmount",
+       p.payment_method AS "paymentMethod", p.reference, p.observations, p.payment_date AS "paymentDate", p.status,
+       p.approved_at AS "approvedAt", p.approved_by_user_id AS "approvedByUserId",
+       li.paid_amount::text AS "installmentPaidAmount", (li.total_amount - li.paid_amount)::text AS "installmentOutstandingAmount",
+       li.status AS "installmentStatus", l.status AS "loanStatus"
+     FROM payments p
+     JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.payment_id = p.id AND pa.loan_id = p.loan_id
+     JOIN loan_installments li ON li.company_id = pa.company_id AND li.loan_id = pa.loan_id AND li.id = pa.installment_id
+     JOIN loans l ON l.company_id = p.company_id AND l.id = p.loan_id
+     WHERE p.company_id = $1 AND p.id = $2`, [companyId, paymentId]
+  );
+  return result.rows[0];
+}

@@ -1,4 +1,3 @@
-
 export interface DashboardSummaryParams {
   companyId: string;
   from?: string;
@@ -16,6 +15,18 @@ export interface DashboardFinancialSummary {
   overdueAmount: string;
 }
 
+export interface DashboardFinancialQueryResult extends DashboardFinancialSummary {
+  capitalInvestedWithInterest: string;
+}
+
+export interface DashboardCapitalDistribution {
+  capitalInvestedWithInterest: string;
+  capitalInvested: string;
+  recovered: string;
+  toRecover: string;
+}
+
 export interface DashboardSummary {
   financial: DashboardFinancialSummary;
+  capitalDistribution: DashboardCapitalDistribution;
 }

@@ -34,7 +34,7 @@ test('customer loan history uses confirmed payments and company-scoped data', as
   try {
     await client.query('BEGIN');
     await client.query(`CREATE TEMP TABLE customers (
-      id uuid, company_id uuid, code text, first_names text, last_names text, status text
+      id uuid, company_id uuid, code text, first_names text, last_names text, status text, business_name text
     ) ON COMMIT DROP`);
     await client.query(`CREATE TEMP TABLE loans (
       id uuid, company_id uuid, customer_id uuid, code text, status text,
@@ -53,8 +53,8 @@ test('customer loan history uses confirmed payments and company-scoped data', as
       principal_amount numeric(14,2), interest_amount numeric(14,2)
     ) ON COMMIT DROP`);
     await client.query(`INSERT INTO customers VALUES
-      ($1, $2, 'A', 'Ana', 'Perez', 'ACTIVE'), ($3, $4, 'B', 'Other', 'User', 'ACTIVE'),
-      ($5, $2, 'C', 'Empty', 'Customer', 'ACTIVE')`,
+      ($1, $2, 'A', 'Ana', 'Perez', 'ACTIVE', NULL), ($3, $4, 'B', 'Other', 'User', 'ACTIVE', NULL),
+      ($5, $2, 'C', 'Empty', 'Customer', 'ACTIVE', NULL)`,
     [customerId, companyId, otherCustomerId, otherCompanyId, emptyCustomerId]);
     await client.query(`INSERT INTO loans
       (id, company_id, customer_id, code, status, principal_amount, currency, start_date, disbursement_date, installments_count)
@@ -103,10 +103,11 @@ test('customer loan history uses confirmed payments and company-scoped data', as
     await addPayment(completedLoanId, lateId, 13, 'CONFIRMED', 40, 10);
 
     const tokenHash = createHash('sha256').update('history-token').digest('hex');
+    const otherTokenHash = createHash('sha256').update('other-history-token').digest('hex');
     pool.query = async (query, values) => {
       if (typeof query === 'string' && query.includes('FROM auth_sessions s')) {
-        return { rows: values[0] === tokenHash ? [{
-          session_id: randomUUID(), id: randomUUID(), company_id: companyId,
+        return { rows: [tokenHash, otherTokenHash].includes(values[0]) ? [{
+          session_id: randomUUID(), id: randomUUID(), company_id: values[0] === tokenHash ? companyId : otherCompanyId,
           company_name: 'Test', company_slug: 'test', full_name: 'Test',
           email: 'test@example.com', role: 'ADMIN'
         }] : [] };
@@ -174,6 +175,76 @@ test('customer loan history uses confirmed payments and company-scoped data', as
     assert.equal(settledInstallment.paymentStatus, 'PAID_LATE');
     assert.equal(settledInstallment.daysLate, 10);
     assert.equal(settledInstallment.outstandingAmount, '0.00');
+
+    const additionalLoanId = randomUUID();
+    const foreignLoanId = randomUUID();
+    const partialId = randomUUID();
+    const secondOverdueId = randomUUID();
+    const additionalOverdueId = randomUUID();
+    const foreignOverdueId = randomUUID();
+    await client.query(`INSERT INTO loans
+      (id, company_id, customer_id, code, status, principal_amount, currency, start_date, disbursement_date, installments_count)
+      SELECT id, company, customer, code, 'ACTIVE', 100, 'PEN', today - 30, today - 30, 1
+      FROM (SELECT (NOW() AT TIME ZONE 'America/Lima')::date AS today) d,
+      (VALUES ($1::uuid, $3::uuid, $5::uuid, 'SECOND'), ($2::uuid, $4::uuid, $6::uuid, 'FOREIGN'))
+        fixture(id, company, customer, code)`,
+    [additionalLoanId, foreignLoanId, companyId, otherCompanyId, emptyCustomerId, otherCustomerId]);
+    await client.query("UPDATE loans SET status = 'OVERDUE' WHERE id = $1", [additionalLoanId]);
+    await client.query(`INSERT INTO loan_installments
+      (id, company_id, loan_id, installment_number, due_date, principal_amount, interest_amount, total_amount, status)
+      SELECT id, company, loan_id, number, today + day_offset, 80, 20, 100, 'PENDING'
+      FROM (SELECT (NOW() AT TIME ZONE 'America/Lima')::date AS today) d,
+      (VALUES ($1::uuid, $5::uuid, $7::uuid, 4, -10), ($2::uuid, $5::uuid, $7::uuid, 5, -5),
+        ($3::uuid, $5::uuid, $8::uuid, 1, -7), ($4::uuid, $6::uuid, $9::uuid, 1, -10))
+        fixture(id, company, loan_id, number, day_offset)`,
+    [partialId, secondOverdueId, additionalOverdueId, foreignOverdueId,
+      companyId, otherCompanyId, activeLoanId, additionalLoanId, foreignLoanId]);
+    await addPayment(activeLoanId, partialId, 2, 'CONFIRMED', 20, 10);
+    await addPayment(activeLoanId, partialId, 1, 'PENDING', 40, 10);
+    await addPayment(activeLoanId, partialId, 1, 'VOIDED', 40, 10);
+    await addPayment(activeLoanId, partialId, -1, 'CONFIRMED', 40, 10);
+    const dates = (await client.query(`SELECT
+      ((NOW() AT TIME ZONE 'America/Lima')::date)::text AS today,
+      ((NOW() AT TIME ZONE 'America/Lima')::date - 10)::text AS ten_days_ago,
+      ((NOW() AT TIME ZONE 'America/Lima')::date - 5)::text AS five_days_ago`)).rows[0];
+    const overdueUrl = `http://127.0.0.1:${server.address().port}/api/loans/overdue`;
+    const findOverdue = (query, token = 'history-token') => fetch(`${overdueUrl}${query}`, {
+      headers: token ? { Cookie: `duely_session=${token}` } : {}
+    });
+    assert.equal((await findOverdue(`?date=${dates.ten_days_ago}`, '')).status, 401);
+    for (const invalid of ['', '?date=2026-02-30', '?from=2026-01-01',
+      '?from=2026-02-01&to=2026-01-01', '?date=2026-01-01&from=2026-01-01&to=2026-01-02',
+      '?date=2026-01-01&date=2026-01-02', '?date=2026-01-01&limit=101']) {
+      assert.equal((await findOverdue(invalid)).status, 400);
+    }
+    const day = await findOverdue(`?date=${dates.ten_days_ago}`);
+    assert.equal(day.status, 200);
+    const dayBody = await day.json();
+    assert.equal(dayBody.asOf, dates.today);
+    assert.equal(dayBody.pagination.total, 1);
+    assert.equal(dayBody.data[0].id, activeLoanId);
+    assert.equal(dayBody.data[0].firstNames, 'Ana');
+    assert.equal(dayBody.data[0].overdueAmount, '70.00');
+    assert.deepEqual(dayBody.data[0].overdueInstallments.map(item => item.id), [partialId]);
+    assert.equal(dayBody.data[0].overdueInstallments[0].paidAmount, '30.00');
+    assert.equal(dayBody.data[0].daysOverdue, 10);
+    const sameDayRange = await (await findOverdue(`?from=${dates.ten_days_ago}&to=${dates.ten_days_ago}`)).json();
+    assert.deepEqual(sameDayRange.data, dayBody.data);
+    const range = `?from=${dates.ten_days_ago}&to=${dates.five_days_ago}&limit=1`;
+    const firstRange = await (await findOverdue(`${range}&page=1`)).json();
+    assert.deepEqual(firstRange.pagination, { page: 1, limit: 1, total: 2, totalPages: 2 });
+    assert.equal(firstRange.data[0].id, activeLoanId);
+    assert.equal(firstRange.data[0].overdueAmount, '170.00');
+    assert.deepEqual(firstRange.data[0].overdueInstallments.map(item => item.id), [partialId, secondOverdueId]);
+    const secondRange = await (await findOverdue(`${range}&page=2`)).json();
+    assert.equal(secondRange.data[0].id, additionalLoanId);
+    assert.equal(secondRange.data[0].status, 'OVERDUE');
+    const emptyRange = await (await findOverdue(`${range}&page=3`)).json();
+    assert.deepEqual(emptyRange.data, []);
+    assert.equal(emptyRange.pagination.total, 2);
+    assert.deepEqual((await (await findOverdue(`?date=${dates.today}`)).json()).data, []);
+    const foreign = await (await findOverdue(`?date=${dates.ten_days_ago}`, 'other-history-token')).json();
+    assert.deepEqual(foreign.data.map(loan => loan.id), [foreignLoanId]);
   } finally {
     if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     pool.query = originalQuery;

@@ -1,4 +1,3 @@
-
 import { getFinancialSummary } from './dashboard.repository.js';
 
 import type {
@@ -40,7 +39,18 @@ export async function getDashboardSummary(
 
   const financial = await getFinancialSummary(params);
 
+  const {
+    capitalInvestedWithInterest,
+    ...summary
+  } = financial;
+
   return {
-    financial
+    financial: summary,
+    capitalDistribution: {
+      capitalInvestedWithInterest,
+      capitalInvested: summary.totalDisbursed,
+      recovered: summary.totalCollected,
+      toRecover: summary.totalPending
+    }
   };
 }
