@@ -43,9 +43,12 @@ export async function listOverdueLoans(companyId: string, input: ListOverdueLoan
          LEAST(c.principal_amount, COALESCE(p.principal_paid, 0)) +
            LEAST(c.interest_amount, COALESCE(p.interest_paid, 0)) AS paid,
          GREATEST(c.principal_amount - COALESCE(p.principal_paid, 0), 0) +
-           GREATEST(c.interest_amount - COALESCE(p.interest_paid, 0), 0) AS outstanding
+           GREATEST(c.interest_amount - COALESCE(p.interest_paid, 0), 0) AS outstanding,
+         pp.payment_ids AS pending_payment_ids,
+         COALESCE(pp.pending_amount, 0) AS pending_amount
        FROM candidates c
        LEFT JOIN confirmed_payments p ON p.company_id = c.company_id AND p.loan_id = c.loan_id AND p.installment_id = c.installment_id
+       LEFT JOIN pending_payments pp ON pp.company_id = c.company_id AND pp.loan_id = c.loan_id AND pp.installment_id = c.installment_id
      ), overdue AS (
        SELECT * FROM balances WHERE outstanding > 0
      ), loan_groups AS (
@@ -57,7 +60,10 @@ export async function listOverdueLoans(companyId: string, input: ListOverdueLoan
          json_agg(json_build_object(
            'id', installment_id, 'installmentNumber', installment_number, 'dueDate', due_date::text,
            'amount', ROUND(total_amount, 2)::text, 'paidAmount', ROUND(paid, 2)::text,
-           'outstandingAmount', ROUND(outstanding, 2)::text, 'daysOverdue', GREATEST(today - due_date, 0)
+           'outstandingAmount', ROUND(outstanding, 2)::text, 'daysOverdue', GREATEST(today - due_date, 0),
+           'approvalStatus', CASE WHEN pending_payment_ids IS NULL THEN NULL ELSE 'PENDING_APPROVAL' END,
+           'pendingPaymentIds', COALESCE(pending_payment_ids, '[]'::json),
+           'pendingAmount', ROUND(pending_amount, 2)::text
          ) ORDER BY due_date, installment_number, installment_id) AS installments
        FROM overdue
        GROUP BY loan_id, customer_id, loan_code, loan_status, currency, first_names, last_names, business_name,
