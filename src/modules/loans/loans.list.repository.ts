@@ -4,7 +4,8 @@ import type { ListLoansInput } from './loans.schemas.js';
 export async function listLoans(companyId: string, input: ListLoansInput) {
   const result = await pool.query(
     `WITH filtered AS (
-       SELECT loan.*, customer.first_names, customer.last_names, customer.business_name
+       SELECT loan.*, customer.first_names, customer.last_names, customer.business_name,
+         customer.phone
        FROM loans loan
        JOIN customers customer ON customer.company_id = loan.company_id AND customer.id = loan.customer_id
        WHERE loan.company_id = $1
@@ -46,6 +47,7 @@ export async function listLoans(companyId: string, input: ListLoansInput) {
      SELECT (SELECT COUNT(*)::text FROM filtered) AS total,
        loan.id, loan.customer_id AS "customerId", loan.code,
        loan.first_names AS "firstNames", loan.last_names AS "lastNames", loan.business_name AS "businessName",
+       loan.phone,
        loan.status, loan.currency, loan.principal_amount::text AS "principalAmount",
        loan.installments_count AS "installmentsCount", loan.payment_frequency AS "paymentFrequency",
        loan.start_date::text AS "startDate", loan.disbursement_date::text AS "disbursementDate",

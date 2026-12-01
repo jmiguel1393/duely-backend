@@ -34,7 +34,7 @@ test('customer loan history uses confirmed payments and company-scoped data', as
   try {
     await client.query('BEGIN');
     await client.query(`CREATE TEMP TABLE customers (
-      id uuid, company_id uuid, code text, first_names text, last_names text, status text, business_name text
+      id uuid, company_id uuid, code text, first_names text, last_names text, status text, business_name text, phone text
     ) ON COMMIT DROP`);
     await client.query(`CREATE TEMP TABLE loans (
       id uuid, company_id uuid, customer_id uuid, code text, status text,
@@ -53,8 +53,8 @@ test('customer loan history uses confirmed payments and company-scoped data', as
       principal_amount numeric(14,2), interest_amount numeric(14,2)
     ) ON COMMIT DROP`);
     await client.query(`INSERT INTO customers VALUES
-      ($1, $2, 'A', 'Ana', 'Perez', 'ACTIVE', NULL), ($3, $4, 'B', 'Other', 'User', 'ACTIVE', NULL),
-      ($5, $2, 'C', 'Empty', 'Customer', 'ACTIVE', NULL)`,
+      ($1, $2, 'A', 'Ana', 'Perez', 'ACTIVE', NULL, '999111222'), ($3, $4, 'B', 'Other', 'User', 'ACTIVE', NULL, '999333444'),
+      ($5, $2, 'C', 'Empty', 'Customer', 'ACTIVE', NULL, '999555666')`,
     [customerId, companyId, otherCustomerId, otherCompanyId, emptyCustomerId]);
     await client.query(`INSERT INTO loans
       (id, company_id, customer_id, code, status, principal_amount, currency, start_date, disbursement_date, installments_count)
@@ -225,6 +225,7 @@ test('customer loan history uses confirmed payments and company-scoped data', as
     assert.equal(dayBody.data[0].id, activeLoanId);
     assert.equal(dayBody.data[0].firstNames, 'Ana');
     assert.equal(dayBody.data[0].overdueAmount, '70.00');
+    assert.equal(dayBody.data[0].phone, '999111222');
     assert.deepEqual(dayBody.data[0].overdueInstallments.map(item => item.id), [partialId]);
     assert.equal(dayBody.data[0].overdueInstallments[0].paidAmount, '30.00');
     assert.equal(dayBody.data[0].daysOverdue, 10);
@@ -242,7 +243,17 @@ test('customer loan history uses confirmed payments and company-scoped data', as
     const emptyRange = await (await findOverdue(`${range}&page=3`)).json();
     assert.deepEqual(emptyRange.data, []);
     assert.equal(emptyRange.pagination.total, 2);
-    assert.deepEqual((await (await findOverdue(`?date=${dates.today}`)).json()).data, []);
+    const todayCollections = (await (await findOverdue(`?date=${dates.today}`)).json()).data;
+    assert.deepEqual(todayCollections.map(loan => loan.id), [activeLoanId, additionalLoanId]);
+    assert.deepEqual(
+      todayCollections[0].overdueInstallments.map(item => item.id),
+      [partialId, secondOverdueId, todayId]
+    );
+    const accumulatedRange = (await (
+      await findOverdue(`?from=${dates.today}&to=${dates.today}`)
+    ).json()).data;
+    assert.deepEqual(accumulatedRange, todayCollections);
+
     const foreign = await (await findOverdue(`?date=${dates.ten_days_ago}`, 'other-history-token')).json();
     assert.deepEqual(foreign.data.map(loan => loan.id), [foreignLoanId]);
   } finally {

@@ -28,7 +28,7 @@ test('loan listing paginates, searches and calculates company-scoped balances', 
   try {
     await client.query('BEGIN');
     await client.query(`CREATE TEMP TABLE customers (
-      id uuid, company_id uuid, first_names text, last_names text, business_name text
+      id uuid, company_id uuid, first_names text, last_names text, business_name text, phone text
     ) ON COMMIT DROP`);
     await client.query(`CREATE TEMP TABLE loans (
       id uuid, company_id uuid, customer_id uuid, code text, status text, currency text,
@@ -47,8 +47,8 @@ test('loan listing paginates, searches and calculates company-scoped balances', 
       principal_amount numeric(14,2), interest_amount numeric(14,2)
     ) ON COMMIT DROP`);
     await client.query(`INSERT INTO customers VALUES
-      ($1, $4, 'Ana', 'Perez', 'Comercial Ana'), ($2, $4, 'Carlos', 'Gomez', NULL),
-      ($3, $5, 'Ana', 'Perez', NULL)`,
+      ($1, $4, 'Ana', 'Perez', 'Comercial Ana', '999111222'), ($2, $4, 'Carlos', 'Gomez', NULL, '999333444'),
+      ($3, $5, 'Ana', 'Perez', NULL, '999555666')`,
     [customerId, secondCustomerId, otherCustomerId, companyId, otherCompanyId]);
     await client.query(`INSERT INTO loans VALUES
       ($1, $6, $8, 'ACTIVE', 'ACTIVE', 'PEN', 180.01, 2, 'WEEKLY', '2026-01-01', '2026-01-01', '2026-01-05'),
@@ -114,6 +114,7 @@ test('loan listing paginates, searches and calculates company-scoped balances', 
     const active = list.data[0];
     assert.equal(active.firstNames, 'Ana');
     assert.equal(active.lastNames, 'Perez');
+    assert.equal(active.phone, '999111222');
     assert.equal(active.principalAmount, '180.01');
     assert.equal(active.totalDebt, '200.01');
     assert.equal(active.paidAmount, '30.00');
