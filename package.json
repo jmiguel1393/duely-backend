@@ -7,7 +7,10 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "db:migrate-payment-approval": "tsx src/scripts/migrate-payment-approval.ts",
+    "seed:admins": "tsx src/scripts/seed-admins.ts",
+    "user:create": "tsx src/scripts/create-user.ts"
   },
   "repository": {
     "type": "git",
@@ -25,8 +28,10 @@
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "helmet": "^8.3.0",
+    "multer": "^2.5.0",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
@@ -34,6 +39,7 @@
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",
