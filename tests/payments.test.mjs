@@ -130,7 +130,7 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
       method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: `duely_session=${token}` },
       body: JSON.stringify({ reason })
     });
-    const first = { paymentId: randomUUID(), amount: 30, paymentMethod: 'CASH' };
+    const first = { paymentId: 'PAY123', amount: 30, paymentMethod: 'CASH' };
     assert.equal((await request(loanId, installmentId, first, false)).status, 401);
     assert.equal((await request('invalid', installmentId, first)).status, 400);
     assert.equal((await request(foreignLoanId, foreignInstallmentId, first)).status, 404);
@@ -141,7 +141,8 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
       success: false, message: 'El préstamo debe estar activo y desembolsado para registrar pagos.'
     });
     for (const invalid of [{ amount: 0 }, { amount: 1.001 }, { amount: 101 },
-      { paymentMethod: 'INVALID' }, { paymentId: 'invalid' }, { paymentDate: '2026-01-01' }]) {
+      { paymentMethod: 'INVALID' }, { paymentId: 'AB12' }, { paymentId: 'PAY-123' },
+      { paymentDate: '2026-01-01' }]) {
       assert.equal((await request(loanId, installmentId, { ...first, ...invalid })).status,
         invalid.amount === 101 ? 409 : 400);
     }
@@ -205,7 +206,7 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
     assert.equal((await approve(first.paymentId, '')).status, 401);
     assert.equal((await approve(first.paymentId, 'user-token')).status, 403);
     assert.equal((await approve(first.paymentId, 'foreign-token')).status, 404);
-    assert.equal((await approve('invalid')).status, 400);
+    assert.equal((await approve('AB')).status, 400);
     failApproval = true;
     assert.equal((await approve(first.paymentId)).status, 500);
     failApproval = false;

@@ -2,16 +2,18 @@ import { Router } from 'express';
 
 import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
 import { createLoanController, listLoansController, listOverdueLoansController } from './loans.controller.js';
-import { approveInstallmentPaymentController, createInstallmentPaymentController, listPendingPaymentsController, rejectPendingPaymentController } from './payments.controller.js';
+import { approveInstallmentPaymentController, bulkApproveInstallmentPaymentsController, createInstallmentPaymentController, listPaymentsController, listPendingPaymentsController, rejectPendingPaymentController } from './payments.controller.js';
 
 const router = Router();
 
 router.get('/', authMiddleware, listLoansController);
 router.get('/overdue', authMiddleware, listOverdueLoansController);
 router.post('/', authMiddleware, createLoanController);
+router.get('/payments', authMiddleware, listPaymentsController);
 router.get('/payments/pending', authMiddleware, listPendingPaymentsController);
 router.post('/payments/:paymentId/approve', authMiddleware, approveInstallmentPaymentController);
 router.post('/payments/:paymentId/reject', authMiddleware, rejectPendingPaymentController);
+router.post('/payments/approve', authMiddleware, bulkApproveInstallmentPaymentsController);
 router.post('/:loanId/installments/:installmentId/payments', authMiddleware, createInstallmentPaymentController);
 
 export default router;

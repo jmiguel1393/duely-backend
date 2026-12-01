@@ -19,6 +19,16 @@ export async function listOverdueLoans(companyId: string, input: ListOverdueLoan
          AND l.disbursement_date IS NOT NULL AND l.disbursement_date <= today.today
          AND li.status <> 'CANCELLED'
          AND li.due_date <= $2::date
+     ), pending_payments AS (
+       SELECT pa.company_id, pa.loan_id, pa.installment_id,
+         json_agg(DISTINCT pa.payment_id ORDER BY pa.payment_id) AS payment_ids,
+         SUM(pa.principal_amount + pa.interest_amount) AS pending_amount
+       FROM payment_allocations pa
+       JOIN candidates c ON c.company_id = pa.company_id AND c.loan_id = pa.loan_id AND c.installment_id = pa.installment_id
+       JOIN payments p ON p.company_id = pa.company_id AND p.id = pa.payment_id
+         AND p.loan_id = pa.loan_id AND p.customer_id = c.customer_id
+         AND p.status = 'PENDING'
+       GROUP BY pa.company_id, pa.loan_id, pa.installment_id
      ), confirmed_payments AS (
        SELECT pa.company_id, pa.loan_id, pa.installment_id,
          SUM(pa.principal_amount) AS principal_paid, SUM(pa.interest_amount) AS interest_paid

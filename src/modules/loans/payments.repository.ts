@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 
 import { pool } from '../../infrastructure/database/connection.js';
-import type { CreatePaymentInput, ListPendingPaymentsInput } from './payments.schemas.js';
+import type { CreatePaymentInput, ListPaymentsInput, ListPendingPaymentsInput } from './payments.schemas.js';
 
 export async function listPendingPayments(companyId: string, input: ListPendingPaymentsInput) {
   const result = await pool.query(
@@ -297,6 +297,39 @@ export async function approveInstallmentPayment(companyId: string, approverId: s
   }
 }
 
+export async function approveInstallmentPayments(
+  companyId: string,
+  approverId: string,
+  paymentIds: string[]
+) {
+  const results = [];
+
+  for (const paymentId of paymentIds) {
+    const result = await approveInstallmentPayment(companyId, approverId, paymentId);
+
+    if (result.kind === 'not_found') {
+      results.push({ paymentId, status: 'NOT_FOUND' as const });
+    } else if (result.kind === 'conflict') {
+      results.push({ paymentId, status: 'CONFLICT' as const, message: result.message });
+    } else {
+      results.push({
+        paymentId,
+        status: result.replayed ? 'ALREADY_APPROVED' as const : 'APPROVED' as const,
+        payment: { ...result.payment, allocationStatus: 'FINAL' },
+        replayed: result.replayed
+      });
+    }
+  }
+
+  return {
+    approvedCount: results.filter(result => result.status === 'APPROVED').length,
+    alreadyApprovedCount: results.filter(result => result.status === 'ALREADY_APPROVED').length,
+    conflictCount: results.filter(result => result.status === 'CONFLICT').length,
+    notFoundCount: results.filter(result => result.status === 'NOT_FOUND').length,
+    results
+  };
+}
+
 export async function rejectPendingPayment(companyId: string, userId: string, paymentId: string, reason: string) {
   const client = await pool.connect();
   try {
@@ -359,4 +392,57 @@ async function getApprovedPayment(client: PoolClient, companyId: string, payment
      WHERE p.company_id = $1 AND p.id = $2`, [companyId, paymentId]
   );
   return result.rows[0];
+}
+
+export async function listPayments(companyId: string, input: ListPaymentsInput) {
+  const result = await pool.query(
+    `WITH filtered AS (
+       SELECT p.id, p.loan_id AS "loanId", l.code AS "loanCode",
+         p.customer_id AS "customerId", c.first_names AS "firstNames", c.last_names AS "lastNames",
+         c.business_name AS "businessName", c.phone,
+         pa.installment_id AS "installmentId", li.installment_number AS "installmentNumber",
+         li.due_date::text AS "dueDate", p.amount::text AS amount,
+         pa.principal_amount::text AS "principalAmount", pa.interest_amount::text AS "interestAmount",
+         p.payment_method AS "paymentMethod", p.reference, p.observations,
+         p.payment_date AS "paymentDate", p.status,
+         p.received_by_user_id AS "receivedByUserId", received.full_name AS "receivedByName",
+         p.approved_at AS "approvedAt", p.approved_by_user_id AS "approvedByUserId",
+         approver.full_name AS "approvedByName",
+         p.voided_at AS "voidedAt", p.voided_by_user_id AS "voidedByUserId",
+         voider.full_name AS "voidedByName", p.void_reason AS "voidReason"
+       FROM payments p
+       JOIN loans l ON l.company_id = p.company_id AND l.id = p.loan_id
+       JOIN customers c ON c.company_id = p.company_id AND c.id = p.customer_id
+       JOIN users received ON received.company_id = p.company_id AND received.id = p.received_by_user_id
+       JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.payment_id = p.id AND pa.loan_id = p.loan_id
+       JOIN loan_installments li ON li.company_id = pa.company_id AND li.loan_id = pa.loan_id AND li.id = pa.installment_id
+       LEFT JOIN users approver ON approver.company_id = p.company_id AND approver.id = p.approved_by_user_id
+       LEFT JOIN users voider ON voider.company_id = p.company_id AND voider.id = p.voided_by_user_id
+       WHERE p.company_id = $1
+         AND ($2::text IS NULL OR p.status = $2)
+         AND ($3::text IS NULL OR p.payment_method = $3)
+         AND ($4::text = '' OR p.id::text ILIKE '%' || $4 || '%'
+           OR l.code ILIKE '%' || $4 || '%'
+           OR (c.first_names || ' ' || c.last_names) ILIKE '%' || $4 || '%'
+           OR COALESCE(c.business_name, '') ILIKE '%' || $4 || '%'
+           OR COALESCE(p.reference, '') ILIKE '%' || $4 || '%')
+         AND ($5::date IS NULL OR p.payment_date::date >= $5::date)
+         AND ($6::date IS NULL OR p.payment_date::date <= $6::date)
+     )
+     SELECT (SELECT COUNT(*)::text FROM filtered) AS total, page.*
+     FROM (SELECT 1) anchor
+     LEFT JOIN LATERAL (
+       SELECT * FROM filtered
+       ORDER BY "paymentDate" DESC, id DESC
+       LIMIT $7 OFFSET $8
+     ) page ON TRUE
+     ORDER BY page."paymentDate" DESC, page.id DESC`,
+    [companyId, input.status ?? null, input.paymentMethod ?? null, input.search ?? '',
+      input.from ?? null, input.to ?? null, input.limit, (input.page - 1) * input.limit]
+  );
+  const total = Number(result.rows[0].total);
+  return {
+    data: result.rows.filter(row => row.id !== null).map(({ total: _total, ...payment }) => payment),
+    pagination: { page: input.page, limit: input.limit, total, totalPages: Math.ceil(total / input.limit) }
+  };
 }

@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 
-import { approveInstallmentPayment, createInstallmentPayment, listPendingPayments, rejectPendingPayment } from './payments.repository.js';
-import { createPaymentSchema, listPendingPaymentsSchema, paymentApprovalParamsSchema, paymentParamsSchema, rejectPaymentSchema } from './payments.schemas.js';
+import { approveInstallmentPayment, approveInstallmentPayments, createInstallmentPayment, listPayments, listPendingPayments, rejectPendingPayment } from './payments.repository.js';
+import { bulkApprovePaymentsSchema, createPaymentSchema, listPaymentsSchema, listPendingPaymentsSchema, paymentApprovalParamsSchema, paymentParamsSchema, rejectPaymentSchema } from './payments.schemas.js';
 
 export async function rejectPendingPaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -95,6 +95,37 @@ export async function createInstallmentPaymentController(req: Request, res: Resp
       data: { ...result.payment, allocationStatus: result.payment.status === 'PENDING' ? 'PROVISIONAL' : 'FINAL' },
       replayed: result.replayed
     });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listPaymentsController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    const result = await listPayments(req.auth.companyId, listPaymentsSchema.parse(req.query));
+    res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function bulkApproveInstallmentPaymentsController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    if (req.auth.role !== 'ADMIN') {
+      res.status(403).json({ success: false, message: 'Solo un administrador puede aprobar pagos.' });
+      return;
+    }
+    const { paymentIds } = bulkApprovePaymentsSchema.parse(req.body);
+    const result = await approveInstallmentPayments(req.auth.companyId, req.auth.id, paymentIds);
+    res.status(200).json({ success: true, data: result });
   } catch (error) {
     next(error);
   }
