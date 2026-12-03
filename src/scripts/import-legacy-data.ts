@@ -8,7 +8,8 @@ import { generateLoanSchedule } from '../modules/loans/loans.schedule.js';
 import { addDays, formatDate, parseDate } from '../modules/loans/loans.utils.js';
 import type { PaymentFrequency } from '../modules/loans/loans.types.js';
 
-const COMPANY_ID = '82fa68ed-3d09-41ca-bcbb-4e5102093ffd';
+// Sin valor por defecto para evitar importar en la empresa equivocada.
+const COMPANY_ID = process.env.LEGACY_IMPORT_COMPANY_ID?.trim().toLowerCase() ?? '';
 const MISSING_PHONE = '900000000';
 const IMPORT_REFERENCE = 'LEGACY-OPENING-BALANCE';
 
@@ -148,19 +149,21 @@ async function loadSource(): Promise<ImportSource> {
     };
   });
   const customers = customerDocument.data.content;
-  const loans = loanDocuments.flatMap(document => document.data.content);
+  // Una página vacía fuera de rango no aporta registros.
+  const loanPages = loanDocuments.filter(document => document.data.content.length > 0);
+  const loans = loanPages.flatMap(document => document.data.content);
 
   if (customers.length !== customerDocument.data.totalElements || !customerDocument.data.last) {
     throw new Error('customer-data.json no contiene una exportación completa.');
   }
-  if (loanDocuments.some(document => !document.data.last && document.data.number === 2)) {
+  if (!loanPages.length || !loanPages.at(-1)?.data.last) {
     throw new Error('La última página de préstamos está incompleta.');
   }
-  if (loanDocuments.some(document => document.data.totalElements !== 416) || loans.length !== 416) {
-    throw new Error('Las páginas de préstamos no coinciden con la exportación validada de 416 registros.');
-  }
-  if (loanDocuments.some((document, index) => document.data.number !== index)) {
+  if (loanPages.some((document, index) => document.data.number !== index)) {
     throw new Error('Las páginas de préstamos están incompletas o fuera de orden.');
+  }
+  if (loanPages.some(document => document.data.totalElements !== loans.length)) {
+    throw new Error(`Las páginas de préstamos no coinciden con el total exportado (${loans.length} registros leídos).`);
   }
 
   const customerById = new Map(customers.map(customer => [customer.uuid, customer]));
@@ -354,7 +357,7 @@ function csvCell(value: string | number): string {
 }
 
 async function writeSkippedCsv(skipped: SkippedLoan[]): Promise<string> {
-  const fileName = 'legacy-import-skipped.csv';
+  const fileName = `legacy-import-skipped-${COMPANY_ID.slice(0, 8)}.csv`;
   const header = [
     'loan_id', 'loan_code', 'customer_name', 'principal_amount',
     'outstanding_balance', 'source_status', 'payments_made', 'reasons'
@@ -616,6 +619,9 @@ function buildReport(source: ImportSource, prepared: PreparedLoan[], skipped: Sk
 
 async function main(): Promise<void> {
   const apply = parseArgs();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(COMPANY_ID)) {
+    throw new Error('Define LEGACY_IMPORT_COMPANY_ID con el UUID de la compañía destino.');
+  }
   console.log('Leyendo y validando archivos de origen...');
   const source = await loadSource();
   console.log(`Archivos listos: ${source.customers.length} clientes y ${source.loans.length} préstamos.`);
