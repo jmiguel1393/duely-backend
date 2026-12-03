@@ -66,6 +66,7 @@ export const listOverdueLoansSchema = z.object({
   date: dateSchema.optional(),
   from: dateSchema.optional(),
   to: dateSchema.optional(),
+  dueOnly: z.enum(['true', 'false']).transform(value => value === 'true').default(false),
   page: positiveInteger.pipe(z.number().int().max(1000000)).default(1),
   limit: positiveInteger.pipe(z.number().int().max(100)).default(20)
 }).strict().superRefine((value, context) => {

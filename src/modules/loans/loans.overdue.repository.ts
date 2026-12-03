@@ -19,6 +19,7 @@ export async function listOverdueLoans(companyId: string, input: ListOverdueLoan
          AND l.disbursement_date IS NOT NULL AND l.disbursement_date <= today.today
          AND li.status <> 'CANCELLED'
          AND li.due_date <= $2::date
+         AND ($6::boolean = false OR li.due_date >= $3::date)
      ), pending_payments AS (
        SELECT pa.company_id, pa.loan_id, pa.installment_id,
          json_agg(DISTINCT pa.payment_id ORDER BY pa.payment_id) AS payment_ids,
@@ -80,7 +81,7 @@ export async function listOverdueLoans(companyId: string, input: ListOverdueLoan
        FROM loan_groups ORDER BY has_due_date_in_filter DESC, first_due_date, loan_id LIMIT $4 OFFSET $5
      ) page ON TRUE
      ORDER BY page.has_due_date_in_filter DESC, page.first_due_date, page.id`,
-    [companyId, input.date ?? input.to, input.date ?? input.from, input.limit, (input.page - 1) * input.limit]
+    [companyId, input.date ?? input.to, input.date ?? input.from, input.limit, (input.page - 1) * input.limit, input.dueOnly]
   );
   const total = Number(result.rows[0].total);
   return {

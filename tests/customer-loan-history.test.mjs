@@ -254,6 +254,16 @@ test('customer loan history uses confirmed payments and company-scoped data', as
     ).json()).data;
     assert.deepEqual(accumulatedRange, todayCollections);
 
+    const dueTodayOnly = (await (await findOverdue(`?date=${dates.today}&dueOnly=true`)).json()).data;
+    assert.deepEqual(dueTodayOnly.map(loan => loan.id), [activeLoanId]);
+    assert.deepEqual(dueTodayOnly[0].overdueInstallments.map(item => item.id), [todayId]);
+    const dueRangeOnly = (await (
+      await findOverdue(`?from=${dates.ten_days_ago}&to=${dates.five_days_ago}&dueOnly=true`)
+    ).json()).data;
+    assert.deepEqual(dueRangeOnly.map(loan => loan.id), [activeLoanId, additionalLoanId]);
+    assert.deepEqual(dueRangeOnly[0].overdueInstallments.map(item => item.id), [partialId, secondOverdueId]);
+    assert.equal((await findOverdue(`?date=${dates.today}&dueOnly=maybe`)).status, 400);
+
     const foreign = await (await findOverdue(`?date=${dates.ten_days_ago}`, 'other-history-token')).json();
     assert.deepEqual(foreign.data.map(loan => loan.id), [foreignLoanId]);
   } finally {
