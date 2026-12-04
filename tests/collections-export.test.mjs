@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { test } from 'node:test';
+
+import app from '../src/app.ts';
+import { pool } from '../src/infrastructure/database/connection.ts';
+
+test('collections export builds a company-scoped CSV for a single due date', async () => {
+  const companyId = randomUUID();
+  const otherCompanyId = randomUUID();
+  const client = await pool.connect();
+  const originalQuery = pool.query;
+  let server;
+
+  try {
+    await client.query('BEGIN');
+    await client.query(`CREATE TEMP TABLE customers (
+      id uuid, company_id uuid, first_names text, last_names text
+    ) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE loans (
+      id uuid, company_id uuid, customer_id uuid, status text, disbursement_date date
+    ) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE loan_installments (
+      id uuid, company_id uuid, loan_id uuid, installment_number int, due_date date,
+      principal_amount numeric(14,2), interest_amount numeric(14,2), total_amount numeric(14,2), status text
+    ) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE payments (
+      id text, company_id uuid, loan_id uuid, status text, payment_date timestamptz
+    ) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE payment_allocations (
+      company_id uuid, loan_id uuid, installment_id uuid, payment_id text,
+      principal_amount numeric(14,2), interest_amount numeric(14,2)
+    ) ON COMMIT DROP`);
+
+    const due = (await client.query(`SELECT ((NOW() AT TIME ZONE 'America/Lima')::date - 3)::text AS due`)).rows[0].due;
+
+    async function addInstallment(company, first, last, loanStatus, number, dueOffset, installmentStatus = 'PENDING') {
+      const customerId = randomUUID();
+      const loanId = randomUUID();
+      const installmentId = randomUUID();
+      await client.query('INSERT INTO customers VALUES ($1, $2, $3, $4)', [customerId, company, first, last]);
+      await client.query(`INSERT INTO loans VALUES ($1, $2, $3, $4, '2026-01-01')`, [loanId, company, customerId, loanStatus]);
+      await client.query(
+        `INSERT INTO loan_installments VALUES ($1, $2, $3, $4, $5::date + $6::int, 80, 20, 100, $7)`,
+        [installmentId, company, loanId, number, due, dueOffset, installmentStatus]
+      );
+      return { loanId, installmentId };
+    }
+    async function addPayment({ loanId, installmentId }, status, dayOffset, principal, interest) {
+      const id = randomUUID();
+      await client.query(
+        `INSERT INTO payments VALUES ($1, $2, $3, $4,
+          (($5::date + $6::int)::timestamp + INTERVAL '12 hours') AT TIME ZONE 'America/Lima')`,
+        [id, companyId, loanId, status, due, dayOffset]
+      );
+      await client.query('INSERT INTO payment_allocations VALUES ($1, $2, $3, $4, $5, $6)',
+        [companyId, loanId, installmentId, id, principal, interest]);
+    }
+
+    const ana = await addInstallment(companyId, 'Ana', 'Perez', 'ACTIVE', 2, 0);
+    await addPayment(ana, 'CONFIRMED', -2, 80, 20);
+    const beto = await addInstallment(companyId, 'Beto', 'Gomez', 'ACTIVE', 1, 0);
+    await addPayment(beto, 'CONFIRMED', 0, 80, 20);
+    const carla = await addInstallment(companyId, 'Carla', 'Diaz', 'OVERDUE', 3, 0);
+    await addPayment(carla, 'CONFIRMED', 1, 10, 20);
+    await addPayment(carla, 'PENDING', 1, 70, 0);
+    await addPayment(carla, 'VOIDED', 1, 70, 0);
+    await addInstallment(companyId, 'Dario', 'Lopez', 'ACTIVE', 1, 0);
+    await addInstallment(companyId, 'Elisa', 'Ruiz', 'ACTIVE', 1, 1);
+    await addInstallment(companyId, 'Fabio', 'Soto', 'CANCELLED', 1, 0);
+    await addInstallment(companyId, 'Hugo', 'Rojas', 'ACTIVE', 2, 0, 'CANCELLED');
+    const gina = await addInstallment(companyId, 'Gina', 'Vega', 'PAID', 4, 0);
+    await addPayment(gina, 'CONFIRMED', 1, 80, 20);
+    await addInstallment(otherCompanyId, 'Foreign', 'Person', 'ACTIVE', 1, 0);
+
+    const tokens = new Map([
+      [createHash('sha256').update('company-token').digest('hex'), companyId],
+      [createHash('sha256').update('other-token').digest('hex'), otherCompanyId]
+    ]);
+    pool.query = async (query, values) => {
+      if (typeof query === 'string' && query.includes('FROM auth_sessions s')) {
+        const sessionCompany = tokens.get(values[0]);
+        return { rows: sessionCompany ? [{
+          session_id: randomUUID(), id: randomUUID(), company_id: sessionCompany,
+          company_name: 'Test', company_slug: 'test', full_name: 'Test',
+          email: 'test@example.com', role: 'ADMIN'
+        }] : [] };
+      }
+      return client.query(query, values);
+    };
+    server = app.listen(0);
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}/api/loans/collections/export`;
+    const request = (query = '', token = 'company-token') => fetch(`${url}${query}`, {
+      headers: token ? { Cookie: `duely_session=${token}` } : {}
+    });
+
+    assert.equal((await request(`?date=${due}`, '')).status, 401);
+    for (const invalid of ['', '?date=2026-02-30', `?from=${due}&to=${due}`, `?date=${due}&date=${due}`, `?date=${due}&extra=1`]) {
+      assert.equal((await request(invalid)).status, 400);
+    }
+
+    const response = await request(`?date=${due}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'text/csv; charset=utf-8');
+    assert.equal(response.headers.get('content-disposition'), `attachment; filename="cobranza-${due}.csv"`);
+    const body = Buffer.from(await response.arrayBuffer()).toString('utf8');
+    assert.equal(body, `\uFEFF${[
+      '"Cliente","# Cuota","Monto cuota","Cantidad pagada","Estado de cuota","Puntualidad de pago"',
+      '"Carla Diaz",3,100.00,30.00,"Pendiente",""',
+      '"Beto Gomez",1,100.00,100.00,"Pagado",""',
+      '"Dario Lopez",1,100.00,0.00,"Pendiente",""',
+      '"Ana Perez",2,100.00,100.00,"Pagado","Anticipado"',
+      '"Gina Vega",4,100.00,100.00,"Pagado",""',
+      '',
+      '"Total esperado",500.00',
+      '"Total cobrado",330.00'
+    ].join('\r\n')}\r\n`);
+
+    const other = await (await request(`?date=${due}`, 'other-token')).text();
+    assert.ok(other.includes('"Foreign Person"'));
+    assert.ok(!other.includes('Ana Perez'));
+  } finally {
+    if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    pool.query = originalQuery;
+    await client.query('ROLLBACK');
+    client.release();
+    await pool.end();
+  }
+});
