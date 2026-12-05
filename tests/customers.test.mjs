@@ -70,6 +70,23 @@ test('customers CRUD stays within the authenticated company', async () => {
     assert.equal((await request('', 'GET')).status, 401);
     assert.equal((await request('', 'POST', companyToken, { ...payload, companyId })).status, 400);
     assert.equal((await request('', 'POST', companyToken, { ...payload, phone: '' })).status, 400);
+    assert.equal((await request('', 'POST', companyToken, { ...payload, code: '' })).status, 400);
+
+    const generatedCodeResponse = await request('', 'POST', companyToken, {
+      firstNames: 'Sin', lastNames: 'Codigo', phone: '900000001'
+    });
+    assert.equal(generatedCodeResponse.status, 201);
+    const customerWithoutCode = (await generatedCodeResponse.json()).data;
+    assert.match(customerWithoutCode.code, /^CLI-[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/);
+    await client.query('DELETE FROM customers WHERE id = $1', [customerWithoutCode.id]);
+
+    const nullCodeResponse = await request('', 'POST', companyToken, {
+      code: null, firstNames: 'Codigo', lastNames: 'Nulo', phone: '900000002'
+    });
+    assert.equal(nullCodeResponse.status, 201);
+    const customerWithNullCode = (await nullCodeResponse.json()).data;
+    assert.match(customerWithNullCode.code, /^CLI-/);
+    await client.query('DELETE FROM customers WHERE id = $1', [customerWithNullCode.id]);
 
     const createdResponse = await request('', 'POST', companyToken, payload);
     assert.equal(createdResponse.status, 201);

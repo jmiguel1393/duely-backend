@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { pool } from '../../infrastructure/database/connection.js';
 import type { CreateCustomerInput, ListCustomersInput, UpdateCustomerInput } from './customers.schemas.js';
 
@@ -58,11 +59,12 @@ export async function listCustomers(companyId: string, input: ListCustomersInput
 }
 
 export async function createCustomer(companyId: string, input: CreateCustomerInput) {
+  const code = input.code ?? `CLI-${randomUUID().toUpperCase()}`;
   const result = await pool.query(
     `INSERT INTO customers (company_id, code, first_names, last_names, business_name, phone, address)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING ${customerColumns}`,
-    [companyId, input.code, input.firstNames, input.lastNames,
+    [companyId, code, input.firstNames, input.lastNames,
       input.businessName ?? null, input.phone, input.address ?? null]
   );
   return result.rows[0];

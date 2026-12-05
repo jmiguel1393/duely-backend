@@ -9,7 +9,10 @@ const customerFields = {
   address: z.string().trim().nullable().optional()
 };
 
-export const createCustomerSchema = z.object(customerFields).strict();
+export const createCustomerSchema = z.object({
+  ...customerFields,
+  code: z.preprocess(value => value === null ? undefined : value, customerFields.code.optional())
+}).strict();
 
 export const updateCustomerSchema = z.object({
   ...customerFields,
