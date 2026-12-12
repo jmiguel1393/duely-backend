@@ -101,6 +101,13 @@ test('collections export builds a company-scoped Excel file for a single due dat
     for (const invalid of ['', '?date=2026-02-30', `?from=${due}&to=${due}`, `?date=${due}&date=${due}`, `?date=${due}&extra=1`]) {
       assert.equal((await request(invalid)).status, 400);
     }
+    assert.equal((await request(`?date=${due}&format=csv`)).status, 400);
+
+    const pdfResponse = await request(`?date=${due}&format=pdf`);
+    assert.equal(pdfResponse.status, 200);
+    assert.equal(pdfResponse.headers.get('content-type'), 'application/pdf');
+    assert.equal(pdfResponse.headers.get('content-disposition'), `attachment; filename="cobranza-${due}.pdf"`);
+    assert.ok(Buffer.from(await pdfResponse.arrayBuffer()).subarray(0, 5).equals(Buffer.from('%PDF-')));
 
     const response = await request(`?date=${due}`);
     assert.equal(response.status, 200);

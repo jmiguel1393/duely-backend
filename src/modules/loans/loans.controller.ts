@@ -5,6 +5,7 @@ import { listLoans } from './loans.list.repository.js';
 import { listOverdueLoans } from './loans.overdue.repository.js';
 import { listCollectionsDueOn } from './loans.collections.repository.js';
 import { buildCollectionsExcel } from './loans.collections.excel.js';
+import { buildCollectionsPdf } from './loans.collections.pdf.js';
 import { generateLoanSchedule } from './loans.schedule.js';
 import { createLoanSchema, exportCollectionsSchema, listLoansSchema, listOverdueLoansSchema } from './loans.schemas.js';
 
@@ -14,8 +15,20 @@ export async function exportCollectionsExcelController(req: Request, res: Respon
       res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
       return;
     }
-    const { date } = exportCollectionsSchema.parse(req.query);
+    const { date, format } = exportCollectionsSchema.parse(req.query);
     const rows = await listCollectionsDueOn(req.auth.companyId, date);
+
+    if (format === 'pdf') {
+      const pdf = await buildCollectionsPdf(rows, date);
+      res
+        .status(200)
+        .set('Content-Type', 'application/pdf')
+        .set('Content-Disposition', `attachment; filename="cobranza-${date}.pdf"`)
+        .set('Cache-Control', 'no-store')
+        .send(pdf);
+      return;
+    }
+
     const workbook = await buildCollectionsExcel(rows);
     res
       .status(200)

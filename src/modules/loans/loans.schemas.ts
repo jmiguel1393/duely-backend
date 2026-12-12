@@ -80,6 +80,9 @@ export const listOverdueLoansSchema = z.object({
 
 export type ListOverdueLoansInput = z.infer<typeof listOverdueLoansSchema>;
 
-export const exportCollectionsSchema = z.object({ date: dateSchema }).strict();
+export const exportCollectionsSchema = z.object({
+  date: dateSchema,
+  format: z.enum(['xlsx', 'pdf']).default('xlsx')
+}).strict();
 
 export type ExportCollectionsInput = z.infer<typeof exportCollectionsSchema>;
