@@ -4,11 +4,11 @@ import { createLoan } from './loans.repository.js';
 import { listLoans } from './loans.list.repository.js';
 import { listOverdueLoans } from './loans.overdue.repository.js';
 import { listCollectionsDueOn } from './loans.collections.repository.js';
-import { buildCollectionsCsv } from './loans.collections.csv.js';
+import { buildCollectionsExcel } from './loans.collections.excel.js';
 import { generateLoanSchedule } from './loans.schedule.js';
 import { createLoanSchema, exportCollectionsSchema, listLoansSchema, listOverdueLoansSchema } from './loans.schemas.js';
 
-export async function exportCollectionsCsvController(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function exportCollectionsExcelController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     if (!req.auth) {
       res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
@@ -16,16 +16,20 @@ export async function exportCollectionsCsvController(req: Request, res: Response
     }
     const { date } = exportCollectionsSchema.parse(req.query);
     const rows = await listCollectionsDueOn(req.auth.companyId, date);
+    const workbook = await buildCollectionsExcel(rows);
     res
       .status(200)
-      .set('Content-Type', 'text/csv; charset=utf-8')
-      .set('Content-Disposition', `attachment; filename="cobranza-${date}.csv"`)
+      .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .set('Content-Disposition', `attachment; filename="cobranza-${date}.xlsx"`)
       .set('Cache-Control', 'no-store')
-      .send(buildCollectionsCsv(rows));
+      .send(workbook);
   } catch (error) {
     next(error);
   }
 }
+
+// Alias temporal para no romper consumidores que importen el nombre anterior.
+export const exportCollectionsCsvController = exportCollectionsExcelController;
 
 export async function listOverdueLoansController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {

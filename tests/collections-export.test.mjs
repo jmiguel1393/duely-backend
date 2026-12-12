@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import ExcelJS from 'exceljs';
 
 import app from '../src/app.ts';
 import { pool } from '../src/infrastructure/database/connection.ts';
 
-test('collections export builds a company-scoped CSV for a single due date', async () => {
+test('collections export builds a company-scoped Excel file for a single due date', async () => {
   const companyId = randomUUID();
   const otherCompanyId = randomUUID();
   const client = await pool.connect();
@@ -103,24 +104,28 @@ test('collections export builds a company-scoped CSV for a single due date', asy
 
     const response = await request(`?date=${due}`);
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get('content-type'), 'text/csv; charset=utf-8');
-    assert.equal(response.headers.get('content-disposition'), `attachment; filename="cobranza-${due}.csv"`);
-    const body = Buffer.from(await response.arrayBuffer()).toString('utf8');
-    assert.equal(body, `\uFEFF${[
-      '"Cliente","# Cuota","Monto cuota","Cantidad pagada","Estado de cuota","Puntualidad de pago"',
-      '"Carla Diaz",3,100.00,30.00,"Pendiente",""',
-      '"Beto Gomez",1,100.00,100.00,"Pagado",""',
-      '"Dario Lopez",1,100.00,0.00,"Pendiente",""',
-      '"Ana Perez",2,100.00,100.00,"Pagado","Anticipado"',
-      '"Gina Vega",4,100.00,100.00,"Pagado",""',
-      '',
-      '"Total esperado",500.00',
-      '"Total cobrado",330.00'
-    ].join('\r\n')}\r\n`);
+    assert.equal(response.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    assert.equal(response.headers.get('content-disposition'), `attachment; filename="cobranza-${due}.xlsx"`);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
+    const worksheet = workbook.getWorksheet('Cobranza');
+    assert.ok(worksheet);
+    assert.deepEqual(worksheet.getRows(1, worksheet.rowCount).map(row => row.values.slice(1, 7)), [
+      ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Puntualidad de pago'],
+      ['Carla Diaz', 3, 100, 30, 'Pendiente', ''],
+      ['Beto Gomez', 1, 100, 100, 'Pagado', ''],
+      ['Dario Lopez', 1, 100, 0, 'Pendiente', ''],
+      ['Ana Perez', 2, 100, 100, 'Pagado', 'Anticipado'],
+      ['Gina Vega', 4, 100, 100, 'Pagado', ''],
+      [],
+      ['Total esperado', 500],
+      ['Total cobrado', 330]
+    ]);
 
-    const other = await (await request(`?date=${due}`, 'other-token')).text();
-    assert.ok(other.includes('"Foreign Person"'));
-    assert.ok(!other.includes('Ana Perez'));
+    const otherWorkbook = new ExcelJS.Workbook();
+    await otherWorkbook.xlsx.load(Buffer.from(await (await request(`?date=${due}`, 'other-token')).arrayBuffer()));
+    const otherValues = otherWorkbook.getWorksheet('Cobranza').getRows(2, 1).map(row => row.getCell(1).value);
+    assert.deepEqual(otherValues, ['Foreign Person']);
   } finally {
     if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     pool.query = originalQuery;
