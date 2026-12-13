@@ -120,6 +120,7 @@ test('customers CRUD stays within the authenticated company', async () => {
       VALUES ($1, $2, 'PAID'), ($1, $2, 'CANCELLED')`, [companyId, created.id]);
     const unfiltered = await request('?withoutLoan=false', 'GET', companyToken);
     const unfilteredBody = await unfiltered.json();
+    assert.equal(unfilteredBody.total, 2);
     assert.equal(unfilteredBody.pagination.total, 2);
     assert.equal(unfilteredBody.data.find(customer => customer.id === created.id).loansCount, 3);
     assert.equal(unfilteredBody.data.find(customer => customer.id === second.id).loansCount, 0);
@@ -130,6 +131,7 @@ test('customers CRUD stays within the authenticated company', async () => {
     const firstPage = await request('?page=1&limit=1', 'GET', companyToken);
     const firstPageBody = await firstPage.json();
     assert.equal(firstPageBody.data.length, 1);
+    assert.equal(firstPageBody.total, 2);
     assert.deepEqual(firstPageBody.pagination, { page: 1, limit: 1, total: 2, totalPages: 2 });
     const secondPage = await request('?page=2&limit=1', 'GET', companyToken);
     const secondPageBody = await secondPage.json();
@@ -152,6 +154,7 @@ test('customers CRUD stays within the authenticated company', async () => {
     const noMatch = await request('?search=not-found', 'GET', companyToken);
     const noMatchBody = await noMatch.json();
     assert.deepEqual(noMatchBody.data, []);
+    assert.equal(noMatchBody.total, 0);
     assert.equal(noMatchBody.pagination.total, 0);
     const literalWildcard = await request('?search=%25', 'GET', companyToken);
     assert.equal((await literalWildcard.json()).pagination.total, 0);

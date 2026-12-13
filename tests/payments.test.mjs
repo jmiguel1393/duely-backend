@@ -182,6 +182,8 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
     assert.equal(pendingBody.data[0].id, first.paymentId);
     assert.equal(pendingBody.data[0].receivedByName, 'Admin');
     assert.equal(pendingBody.data[0].firstNames, 'Ana');
+    const paymentListBody = await (await fetch(`${url}/loans/payments`, { headers: { Cookie: 'duely_session=payment-token' } })).json();
+    assert.equal(paymentListBody.data[0].installmentTotalAmount, '100.00');
     assert.equal((await fetch(`${url}/loans/payments/pending`, { headers: { Cookie: 'duely_session=user-token' } })).status, 403);
     assert.equal((await fetch(`${url}/loans/payments/pending`, { headers: { Cookie: 'duely_session=foreign-token' } })).status, 200);
     const foreignPending = await fetch(`${url}/loans/payments/pending`, { headers: { Cookie: 'duely_session=foreign-token' } });

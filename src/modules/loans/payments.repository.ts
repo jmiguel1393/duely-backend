@@ -8,7 +8,7 @@ export async function listPendingPayments(companyId: string, input: ListPendingP
     `WITH filtered AS (
        SELECT p.id, p.loan_id AS "loanId", l.code AS "loanCode", p.customer_id AS "customerId",
          c.first_names AS "firstNames", c.last_names AS "lastNames", pa.installment_id AS "installmentId",
-         li.installment_number AS "installmentNumber", li.due_date::text AS "dueDate", p.amount::text AS amount,
+         li.installment_number AS "installmentNumber", li.due_date::text AS "dueDate", li.total_amount::text AS "installmentTotalAmount", p.amount::text AS amount,
          p.payment_method AS "paymentMethod", p.reference, p.observations, p.payment_date AS "paymentDate",
          p.received_by_user_id AS "receivedByUserId", u.full_name AS "receivedByName", p.status
        FROM payments p
@@ -401,7 +401,7 @@ export async function listPayments(companyId: string, input: ListPaymentsInput) 
          p.customer_id AS "customerId", c.first_names AS "firstNames", c.last_names AS "lastNames",
          c.business_name AS "businessName", c.phone,
          pa.installment_id AS "installmentId", li.installment_number AS "installmentNumber",
-         li.due_date::text AS "dueDate", p.amount::text AS amount,
+         li.due_date::text AS "dueDate", li.total_amount::text AS "installmentTotalAmount", p.amount::text AS amount,
          pa.principal_amount::text AS "principalAmount", pa.interest_amount::text AS "interestAmount",
          p.payment_method AS "paymentMethod", p.reference, p.observations,
          p.payment_date AS "paymentDate", p.status,

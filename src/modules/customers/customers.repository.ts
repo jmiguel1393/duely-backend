@@ -49,6 +49,7 @@ export async function listCustomers(companyId: string, input: ListCustomersInput
     }));
   return {
     data,
+    total,
     pagination: {
       page: input.page,
       limit: input.limit,
