@@ -2,8 +2,8 @@ import PDFDocument from 'pdfkit';
 
 import type { CollectionReportRow } from './loans.collections.repository.js';
 
-const HEADER = ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Puntualidad de pago'];
-const COLUMN_WIDTHS = [190, 55, 105, 110, 105, 145];
+const HEADER = ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Fecha de pago', 'Puntualidad de pago'];
+const COLUMN_WIDTHS = [155, 50, 80, 90, 80, 90, 115];
 const MARGIN = 35;
 
 function toCents(value: string): number {
@@ -40,6 +40,7 @@ export function buildCollectionsPdf(rows: CollectionReportRow[], date: string): 
         money(toCents(row.installmentAmount)),
         money(toCents(row.paidAmount)),
         row.status === 'PAID' ? 'Pagado' : 'Pendiente',
+        row.paymentDate ?? '',
         row.punctuality === 'EARLY' ? 'Anticipado' : ''
       ]);
     }

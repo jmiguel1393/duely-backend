@@ -7,6 +7,7 @@ export interface CollectionReportRow {
   paidAmount: string;
   status: 'PAID' | 'PENDING';
   punctuality: 'EARLY' | null;
+  paymentDate: string | null;
 }
 
 export async function listCollectionsDueOn(companyId: string, date: string): Promise<CollectionReportRow[]> {
@@ -35,6 +36,7 @@ export async function listCollectionsDueOn(companyId: string, date: string): Pro
          d.interest_amount, d.total_amount, d.due_date, d.first_names, d.last_names,
          COALESCE(SUM(r.principal_amount), 0) AS principal_paid,
          COALESCE(SUM(r.interest_amount), 0) AS interest_paid,
+         MAX(r.payment_date) AS last_payment_at,
          MIN(r.payment_date) FILTER (
            WHERE r.principal_paid >= d.principal_amount AND r.interest_paid >= d.interest_amount
          ) AS completed_at
@@ -50,7 +52,8 @@ export async function listCollectionsDueOn(companyId: string, date: string): Pro
        CASE WHEN principal_paid >= principal_amount AND interest_paid >= interest_amount
          THEN 'PAID' ELSE 'PENDING' END AS status,
        CASE WHEN completed_at IS NOT NULL
-         AND (completed_at AT TIME ZONE 'America/Lima')::date < due_date THEN 'EARLY' END AS punctuality
+         AND (completed_at AT TIME ZONE 'America/Lima')::date < due_date THEN 'EARLY' END AS punctuality,
+       (last_payment_at AT TIME ZONE 'America/Lima')::date::text AS "paymentDate"
      FROM balances
      ORDER BY last_names, first_names, installment_number, installment_id`,
     [companyId, date]

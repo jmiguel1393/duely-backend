@@ -117,13 +117,18 @@ test('collections export builds a company-scoped Excel file for a single due dat
     await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
     const worksheet = workbook.getWorksheet('Cobranza');
     assert.ok(worksheet);
-    assert.deepEqual(worksheet.getRows(1, worksheet.rowCount).map(row => row.values.slice(1, 7)), [
-      ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Puntualidad de pago'],
-      ['Carla Diaz', 3, 100, 30, 'Pendiente', ''],
-      ['Beto Gomez', 1, 100, 100, 'Pagado', ''],
-      ['Dario Lopez', 1, 100, 0, 'Pendiente', ''],
-      ['Ana Perez', 2, 100, 100, 'Pagado', 'Anticipado'],
-      ['Gina Vega', 4, 100, 100, 'Pagado', ''],
+    const offsetDate = (date, days) => {
+      const value = new Date(`${date}T00:00:00Z`);
+      value.setUTCDate(value.getUTCDate() + days);
+      return value.toISOString().slice(0, 10);
+    };
+    assert.deepEqual(worksheet.getRows(1, worksheet.rowCount).map(row => row.values.slice(1, 8)), [
+      ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Fecha de pago', 'Puntualidad de pago'],
+      ['Carla Diaz', 3, 100, 30, 'Pendiente', offsetDate(due, 1), ''],
+      ['Beto Gomez', 1, 100, 100, 'Pagado', due, ''],
+      ['Dario Lopez', 1, 100, 0, 'Pendiente', '', ''],
+      ['Ana Perez', 2, 100, 100, 'Pagado', offsetDate(due, -2), 'Anticipado'],
+      ['Gina Vega', 4, 100, 100, 'Pagado', offsetDate(due, 1), ''],
       [],
       ['Total esperado', 500],
       ['Total cobrado', 330]

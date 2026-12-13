@@ -2,7 +2,7 @@ import ExcelJS from 'exceljs';
 
 import type { CollectionReportRow } from './loans.collections.repository.js';
 
-const HEADER = ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Puntualidad de pago'];
+const HEADER = ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Fecha de pago', 'Puntualidad de pago'];
 
 function toCents(value: string): number {
   return Math.round(Number(value) * 100);
@@ -18,6 +18,7 @@ export async function buildCollectionsExcel(rows: CollectionReportRow[]): Promis
     { width: 18 },
     { width: 18 },
     { width: 18 },
+    { width: 16 },
     { width: 22 }
   ];
   worksheet.addRow(HEADER);
@@ -36,6 +37,7 @@ export async function buildCollectionsExcel(rows: CollectionReportRow[]): Promis
       installmentAmount,
       paidAmount,
       row.status === 'PAID' ? 'Pagado' : 'Pendiente',
+      row.paymentDate ?? '',
       row.punctuality === 'EARLY' ? 'Anticipado' : ''
     ]);
     excelRow.getCell(3).numFmt = '0.00';
