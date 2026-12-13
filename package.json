@@ -9,6 +9,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "db:migrate-payment-approval": "tsx src/scripts/migrate-payment-approval.ts",
+    "db:migrate-multiple-loans": "tsx src/scripts/migrate-multiple-loans.ts",
     "seed:admins": "tsx src/scripts/seed-admins.ts",
     "user:create": "tsx src/scripts/create-user.ts"
   },

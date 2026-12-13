@@ -88,15 +88,13 @@ test('loan creation is validated, company-scoped and atomic', async () => {
       company_id uuid, loan_id uuid, installment_id uuid, payment_id text,
       principal_amount numeric(14,2), interest_amount numeric(14,2)
     ) ON COMMIT DROP`);
-    await client.query('ALTER TABLE loans ADD CONSTRAINT uq_loans_company_code UNIQUE (company_id, code)');
-    await client.query(`CREATE UNIQUE INDEX uq_customer_active_loan ON loans (company_id, customer_id)
-      WHERE status IN ('PENDING_DISBURSEMENT', 'ACTIVE', 'OVERDUE')`);
     await client.query(`INSERT INTO customers (id, company_id, code, first_names, last_names, phone, status)
       VALUES ($1, $2, 'A', 'Ana', 'Perez', '123', 'ACTIVE'),
              ($3, $4, 'B', 'Juan', 'Perez', '123', 'ACTIVE'),
              ($5, $2, 'C', 'Maria', 'Perez', '123', 'INACTIVE'),
              ($6, $2, 'D', 'Luis', 'Perez', '123', 'ACTIVE')`,
     [customerId, companyId, otherCustomerId, otherCompanyId, inactiveCustomerId, secondCustomerId]);
+    await client.query('ALTER TABLE loans ADD CONSTRAINT uq_loans_company_code UNIQUE (company_id, code)');
 
     pool.query = async (query, values) => {
       if (typeof query === 'string' && query.includes('FROM auth_sessions s')) {
@@ -176,9 +174,11 @@ test('loan creation is validated, company-scoped and atomic', async () => {
     assert.equal(days.rowCount, 1);
     assert.equal(days.rows[0].day_type, 'DAY_OF_WEEK');
     assert.equal(days.rows[0].day_value, 5);
-    assert.equal((await request({ ...payload, code: 'other-code' })).status, 409);
-    assert.equal((await request({ ...payload, customerId: secondCustomerId })).status, 409);
+    assert.equal((await request({ ...payload, code: 'other-code' })).status, 201);
+    assert.equal((await request({ ...payload, code: 'third-code', customerId: secondCustomerId })).status, 201);
 
+    const sameCustomerLoans = await client.query('SELECT COUNT(*)::int AS count FROM loans WHERE company_id = $1 AND customer_id = $2', [companyId, customerId]);
+    assert.equal(sameCustomerLoans.rows[0].count, 2);
     const { code: _code, ...payloadWithoutCode } = payload;
     const fixedPayload = { ...payloadWithoutCode, customerId: secondCustomerId,
       interestType: 'MONTO', interestValue: 10.25, collectionDays: [{ type: 'DIA_MES', value: 31 }] };
@@ -187,7 +187,7 @@ test('loan creation is validated, company-scoped and atomic', async () => {
     failInstallment = true;
     assert.equal((await request(fixedPayload)).status, 500);
     failInstallment = false;
-    assert.equal((await client.query('SELECT id FROM loans WHERE customer_id = $1', [secondCustomerId])).rowCount, 0);
+    assert.equal((await client.query('SELECT id FROM loans WHERE customer_id = $1', [secondCustomerId])).rowCount, 1);
     collideGeneratedOnce = true;
     const fixedResponse = await request(fixedPayload);
     assert.equal(fixedResponse.status, 201);

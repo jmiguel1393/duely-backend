@@ -105,16 +105,6 @@ export async function createLoanController(req: Request, res: Response, next: Ne
     }
     res.status(201).json({ success: true, data: { ...result.loan, collectionDays: input.collectionDays ?? [], schedule } });
   } catch (error) {
-    if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505' && 'constraint' in error) {
-      if (error.constraint === 'uq_loans_company_code') {
-        res.status(409).json({ success: false, message: 'Ya existe un préstamo con ese código.' });
-        return;
-      }
-      if (error.constraint === 'uq_customer_active_loan' || error.constraint === 'uq_loans_one_current_per_customer') {
-        res.status(409).json({ success: false, message: 'El cliente ya tiene un préstamo vigente.' });
-        return;
-      }
-    }
     next(error);
   }
 }
