@@ -2,8 +2,8 @@ import PDFDocument from 'pdfkit';
 
 import type { CollectionReportRow } from './loans.collections.repository.js';
 
-const HEADER = ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Fecha de pago', 'Puntualidad de pago'];
-const COLUMN_WIDTHS = [155, 50, 80, 90, 80, 90, 115];
+const HEADER = ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Fecha vencimiento', 'Fecha de pago', 'Puntualidad de pago'];
+const COLUMN_WIDTHS = [145, 50, 75, 85, 75, 85, 80, 110];
 const MARGIN = 35;
 
 function toCents(value: string): number {
@@ -14,7 +14,7 @@ function money(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
-export function buildCollectionsPdf(rows: CollectionReportRow[], date: string): Promise<Buffer> {
+export function buildCollectionsPdf(rows: CollectionReportRow[], periodLabel: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     const document = new PDFDocument({ size: 'A4', layout: 'landscape', margin: MARGIN });
@@ -23,7 +23,7 @@ export function buildCollectionsPdf(rows: CollectionReportRow[], date: string): 
     document.on('end', () => resolve(Buffer.concat(chunks)));
 
     document.font('Helvetica-Bold').fontSize(16).text('Reporte de cobranza', MARGIN, MARGIN);
-    document.font('Helvetica').fontSize(9).text(`Fecha de vencimiento: ${date}`, MARGIN, document.y + 3);
+    document.font('Helvetica').fontSize(9).text(periodLabel, MARGIN, document.y + 3);
     document.moveDown(1);
 
     let expected = 0;
@@ -40,6 +40,7 @@ export function buildCollectionsPdf(rows: CollectionReportRow[], date: string): 
         money(toCents(row.installmentAmount)),
         money(toCents(row.paidAmount)),
         row.status === 'PAID' ? 'Pagado' : 'Pendiente',
+        row.dueDate,
         row.paymentDate ?? '',
         row.punctuality === 'EARLY' ? 'Anticipado' : ''
       ]);

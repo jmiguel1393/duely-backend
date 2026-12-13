@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { createLoan } from './loans.repository.js';
 import { listLoans } from './loans.list.repository.js';
 import { listOverdueLoans } from './loans.overdue.repository.js';
-import { listCollectionsDueOn } from './loans.collections.repository.js';
+import { listCollectionsDueBetween } from './loans.collections.repository.js';
 import { buildCollectionsExcel } from './loans.collections.excel.js';
 import { buildCollectionsPdf } from './loans.collections.pdf.js';
 import { generateLoanSchedule } from './loans.schedule.js';
@@ -15,15 +15,19 @@ export async function exportCollectionsExcelController(req: Request, res: Respon
       res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
       return;
     }
-    const { date, format } = exportCollectionsSchema.parse(req.query);
-    const rows = await listCollectionsDueOn(req.auth.companyId, date);
+    const { date, from, to, format } = exportCollectionsSchema.parse(req.query);
+    const startDate = date ?? from!;
+    const endDate = date ?? to!;
+    const rows = await listCollectionsDueBetween(req.auth.companyId, startDate, endDate);
+    const period = date ?? `${from}-${to}`;
+    const periodLabel = date ? `Fecha de vencimiento: ${date}` : `Vencimientos: ${from} al ${to}`;
 
     if (format === 'pdf') {
-      const pdf = await buildCollectionsPdf(rows, date);
+      const pdf = await buildCollectionsPdf(rows, periodLabel);
       res
         .status(200)
         .set('Content-Type', 'application/pdf')
-        .set('Content-Disposition', `attachment; filename="cobranza-${date}.pdf"`)
+        .set('Content-Disposition', `attachment; filename="cobranza-${period}.pdf"`)
         .set('Cache-Control', 'no-store')
         .send(pdf);
       return;
@@ -33,7 +37,7 @@ export async function exportCollectionsExcelController(req: Request, res: Respon
     res
       .status(200)
       .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-      .set('Content-Disposition', `attachment; filename="cobranza-${date}.xlsx"`)
+      .set('Content-Disposition', `attachment; filename="cobranza-${period}.xlsx"`)
       .set('Cache-Control', 'no-store')
       .send(workbook);
   } catch (error) {

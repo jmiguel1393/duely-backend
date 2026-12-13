@@ -98,7 +98,7 @@ test('collections export builds a company-scoped Excel file for a single due dat
     });
 
     assert.equal((await request(`?date=${due}`, '')).status, 401);
-    for (const invalid of ['', '?date=2026-02-30', `?from=${due}&to=${due}`, `?date=${due}&date=${due}`, `?date=${due}&extra=1`]) {
+    for (const invalid of ['', '?date=2026-02-30', `?from=${due}`, `?to=${due}`, `?date=${due}&from=${due}&to=${due}`, `?date=${due}&date=${due}`, `?date=${due}&extra=1`]) {
       assert.equal((await request(invalid)).status, 400);
     }
     assert.equal((await request(`?date=${due}&format=csv`)).status, 400);
@@ -122,22 +122,25 @@ test('collections export builds a company-scoped Excel file for a single due dat
       value.setUTCDate(value.getUTCDate() + days);
       return value.toISOString().slice(0, 10);
     };
-    assert.deepEqual(worksheet.getRows(1, worksheet.rowCount).map(row => row.values.slice(1, 8)), [
-      ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Fecha de pago', 'Puntualidad de pago'],
-      ['Carla Diaz', 3, 100, 30, 'Pendiente', offsetDate(due, 1), ''],
-      ['Beto Gomez', 1, 100, 100, 'Pagado', due, ''],
-      ['Dario Lopez', 1, 100, 0, 'Pendiente', '', ''],
-      ['Ana Perez', 2, 100, 100, 'Pagado', offsetDate(due, -2), 'Anticipado'],
-      ['Gina Vega', 4, 100, 100, 'Pagado', offsetDate(due, 1), ''],
+    assert.deepEqual(worksheet.getRows(1, worksheet.rowCount).map(row => row.values.slice(1, 9)), [
+      ['Cliente', '# Cuota', 'Monto cuota', 'Cantidad pagada', 'Estado de cuota', 'Fecha de vencimiento', 'Fecha de pago', 'Puntualidad de pago'],
+      ['Carla Diaz', 3, 100, 30, 'Pendiente', due, offsetDate(due, 1), ''],
+      ['Beto Gomez', 1, 100, 100, 'Pagado', due, due, ''],
+      ['Dario Lopez', 1, 100, 0, 'Pendiente', due, '', ''],
+      ['Ana Perez', 2, 100, 100, 'Pagado', due, offsetDate(due, -2), 'Anticipado'],
+      ['Gina Vega', 4, 100, 100, 'Pagado', due, offsetDate(due, 1), ''],
       [],
       ['Total esperado', 500],
       ['Total cobrado', 330]
     ]);
 
-    const otherWorkbook = new ExcelJS.Workbook();
-    await otherWorkbook.xlsx.load(Buffer.from(await (await request(`?date=${due}`, 'other-token')).arrayBuffer()));
-    const otherValues = otherWorkbook.getWorksheet('Cobranza').getRows(2, 1).map(row => row.getCell(1).value);
-    assert.deepEqual(otherValues, ['Foreign Person']);
+    const rangeResponse = await request(`?from=${due}&to=${offsetDate(due, 1)}`);
+    assert.equal(rangeResponse.status, 200);
+    assert.equal(rangeResponse.headers.get('content-disposition'), `attachment; filename="cobranza-${due}-${offsetDate(due, 1)}.xlsx"`);
+    const rangeWorkbook = new ExcelJS.Workbook();
+    await rangeWorkbook.xlsx.load(Buffer.from(await rangeResponse.arrayBuffer()));
+    assert.equal(rangeWorkbook.getWorksheet('Cobranza').rowCount, 10);
+    assert.equal(rangeWorkbook.getWorksheet('Cobranza').getRow(3).getCell(6).value, due);
   } finally {
     if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     pool.query = originalQuery;

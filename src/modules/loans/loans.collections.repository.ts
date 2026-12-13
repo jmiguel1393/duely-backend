@@ -5,12 +5,13 @@ export interface CollectionReportRow {
   installmentNumber: number;
   installmentAmount: string;
   paidAmount: string;
+  dueDate: string;
   status: 'PAID' | 'PENDING';
   punctuality: 'EARLY' | null;
   paymentDate: string | null;
 }
 
-export async function listCollectionsDueOn(companyId: string, date: string): Promise<CollectionReportRow[]> {
+export async function listCollectionsDueBetween(companyId: string, from: string, to: string): Promise<CollectionReportRow[]> {
   const result = await pool.query<CollectionReportRow>(
     `WITH due AS (
        SELECT li.company_id, li.loan_id, li.id AS installment_id, li.installment_number,
@@ -19,7 +20,7 @@ export async function listCollectionsDueOn(companyId: string, date: string): Pro
        FROM loan_installments li
        JOIN loans l ON l.company_id = li.company_id AND l.id = li.loan_id
        JOIN customers c ON c.company_id = l.company_id AND c.id = l.customer_id
-       WHERE li.company_id = $1 AND li.due_date = $2::date AND li.status <> 'CANCELLED'
+       WHERE li.company_id = $1 AND li.due_date BETWEEN $2::date AND $3::date AND li.status <> 'CANCELLED'
          AND l.status IN ('ACTIVE', 'OVERDUE', 'PAID') AND l.disbursement_date IS NOT NULL
      ), running AS (
        SELECT pa.installment_id, p.payment_date, pa.principal_amount, pa.interest_amount,
@@ -49,14 +50,19 @@ export async function listCollectionsDueOn(companyId: string, date: string): Pro
        installment_number AS "installmentNumber",
        ROUND(total_amount, 2)::text AS "installmentAmount",
        ROUND(LEAST(principal_amount, principal_paid) + LEAST(interest_amount, interest_paid), 2)::text AS "paidAmount",
+       due_date::text AS "dueDate",
        CASE WHEN principal_paid >= principal_amount AND interest_paid >= interest_amount
          THEN 'PAID' ELSE 'PENDING' END AS status,
        CASE WHEN completed_at IS NOT NULL
          AND (completed_at AT TIME ZONE 'America/Lima')::date < due_date THEN 'EARLY' END AS punctuality,
        (last_payment_at AT TIME ZONE 'America/Lima')::date::text AS "paymentDate"
      FROM balances
-     ORDER BY last_names, first_names, installment_number, installment_id`,
-    [companyId, date]
+     ORDER BY due_date, last_names, first_names, installment_number, installment_id`,
+    [companyId, from, to]
   );
   return result.rows;
+}
+
+export function listCollectionsDueOn(companyId: string, date: string): Promise<CollectionReportRow[]> {
+  return listCollectionsDueBetween(companyId, date, date);
 }

@@ -81,8 +81,17 @@ export const listOverdueLoansSchema = z.object({
 export type ListOverdueLoansInput = z.infer<typeof listOverdueLoansSchema>;
 
 export const exportCollectionsSchema = z.object({
-  date: dateSchema,
+  date: dateSchema.optional(),
+  from: dateSchema.optional(),
+  to: dateSchema.optional(),
   format: z.enum(['xlsx', 'pdf']).default('xlsx')
-}).strict();
+}).strict().superRefine((value, context) => {
+  if ((value.date && (value.from || value.to)) || (!value.date && (!value.from || !value.to))) {
+    context.addIssue({ code: 'custom', message: 'Indica una fecha o un rango completo, sin combinarlos.' });
+  }
+  if (value.from && value.to && value.from > value.to) {
+    context.addIssue({ code: 'custom', path: ['to'], message: 'La fecha final debe ser igual o posterior a la inicial.' });
+  }
+});
 
 export type ExportCollectionsInput = z.infer<typeof exportCollectionsSchema>;
