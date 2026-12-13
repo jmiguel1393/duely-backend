@@ -130,6 +130,10 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
       method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: `duely_session=${token}` },
       body: JSON.stringify({ reason })
     });
+    const settle = (loan, token = 'payment-token', body = { paymentMethod: 'CASH', reference: 'LIQ-1' }) => fetch(`${url}/loans/${loan}/settle`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Cookie: `duely_session=${token}` } : {}) },
+      body: JSON.stringify(body)
+    });
     const first = { paymentId: 'PAY123', amount: 30, paymentMethod: 'CASH' };
     assert.equal((await request(loanId, installmentId, first, false)).status, 401);
     assert.equal((await request('invalid', installmentId, first)).status, 400);
@@ -140,6 +144,21 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
     assert.deepEqual(await undisbursed.json(), {
       success: false, message: 'El préstamo debe estar activo y desembolsado para registrar pagos.'
     });
+    await client.query('UPDATE loans SET disbursement_date = CURRENT_DATE - 1 WHERE id = $1', [unpaidLoanId]);
+    assert.equal((await settle(unpaidLoanId, '')).status, 401);
+    assert.equal((await settle(unpaidLoanId, 'user-token')).status, 403);
+    assert.equal((await settle(foreignLoanId)).status, 404);
+    assert.equal((await settle(unpaidLoanId, 'payment-token', { paymentMethod: 'INVALID' })).status, 400);
+    const settledResponse = await settle(unpaidLoanId);
+    assert.equal(settledResponse.status, 200);
+    const settledBody = (await settledResponse.json()).data;
+    assert.equal(settledBody.status, 'PAID');
+    assert.equal(settledBody.amount, '100.00');
+    assert.equal(settledBody.payments.length, 1);
+    assert.equal(settledBody.payments[0].status, 'CONFIRMED');
+    assert.equal((await client.query('SELECT status FROM loans WHERE id = $1', [unpaidLoanId])).rows[0].status, 'PAID');
+    assert.equal((await client.query('SELECT status, paid_amount::text AS paid FROM loan_installments WHERE id = $1', [unpaidInstallmentId])).rows[0].status, 'PAID');
+    assert.equal((await settle(unpaidLoanId)).status, 409);
     for (const invalid of [{ amount: 0 }, { amount: 1.001 }, { amount: 101 },
       { paymentMethod: 'INVALID' }, { paymentId: 'AB12' }, { paymentId: 'PAY-123' },
       { paymentDate: '2026-01-01' }]) {
@@ -176,6 +195,7 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
     assert.equal(firstBody.data.installmentOutstandingAmount, '100.00');
     assert.equal(firstBody.data.installmentStatus, 'PENDING');
     assert.equal(firstBody.data.loanStatus, 'ACTIVE');
+    assert.equal((await settle(loanId)).status, 409);
     const pendingList = await fetch(`${url}/loans/payments/pending?page=1&limit=1`, { headers: { Cookie: 'duely_session=payment-token' } });
     const pendingBody = await pendingList.json();
     assert.deepEqual(pendingBody.pagination, { page: 1, limit: 1, total: 1, totalPages: 1 });
@@ -196,7 +216,7 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
     assert.equal(reusedId.status, 409);
     assert.deepEqual(await reusedId.json(), { success: false, message: 'El identificador del pago ya está en uso.' });
     assert.equal((await request(loanId, futureInstallmentId, first)).status, 409);
-    assert.equal((await client.query('SELECT COUNT(*)::int AS count FROM payments')).rows[0].count, 1);
+    assert.equal((await client.query('SELECT COUNT(*)::int AS count FROM payments WHERE loan_id = $1', [loanId])).rows[0].count, 1);
 
     await client.query(`UPDATE payments SET payment_date = NOW() - INTERVAL '2 days' WHERE id = $1`, [first.paymentId]);
     const pendingHistory = (await (await fetch(`${url}/customers/${customerId}/loan-history`, { headers: { Cookie: 'duely_session=payment-token' } })).json()).data;
@@ -318,13 +338,11 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
     assert.equal((await request(loanId, futureInstallmentId, advance)).status, 200);
     const completedHistory = (await (await fetch(`${url}/customers/${customerId}/loan-history`, { headers: { Cookie: 'duely_session=payment-token' } })).json()).data;
     assert.equal(completedHistory.paymentBehavior.find(item => item.installmentId === futureInstallmentId).paymentStatus, 'PAID_ON_TIME');
-    assert.equal(completedHistory.summary.completedLoans, 1);
+    assert.equal(completedHistory.summary.completedLoans, 2);
   } finally {
-    if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    pool.query = originalQuery;
-    pool.connect = originalConnect;
-    await client.query('ROLLBACK');
+    if (server) {
+      server.close();
+    }
     client.release();
-    await pool.end();
   }
 });
