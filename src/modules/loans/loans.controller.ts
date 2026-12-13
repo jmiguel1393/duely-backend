@@ -1,13 +1,13 @@
 import type { NextFunction, Request, Response } from 'express';
 
-import { createLoan } from './loans.repository.js';
+import { createLoan, getLoanDetail, restructureLoan } from './loans.repository.js';
 import { listLoans } from './loans.list.repository.js';
 import { listOverdueLoans } from './loans.overdue.repository.js';
 import { listCollectionsDueBetween } from './loans.collections.repository.js';
 import { buildCollectionsExcel } from './loans.collections.excel.js';
 import { buildCollectionsPdf } from './loans.collections.pdf.js';
 import { generateLoanSchedule } from './loans.schedule.js';
-import { createLoanSchema, exportCollectionsSchema, listLoansSchema, listOverdueLoansSchema } from './loans.schemas.js';
+import { createLoanSchema, exportCollectionsSchema, listLoansSchema, listOverdueLoansSchema, loanIdSchema, restructureLoanSchema } from './loans.schemas.js';
 
 export async function exportCollectionsExcelController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -115,6 +115,63 @@ export async function createLoanController(req: Request, res: Response, next: Ne
         return;
       }
     }
+    next(error);
+  }
+}
+
+export async function getLoanDetailController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    const loanId = loanIdSchema.parse(req.params.loanId);
+    const loan = await getLoanDetail(req.auth.companyId, loanId);
+    if (!loan) {
+      res.status(404).json({ success: false, message: 'Préstamo no encontrado.' });
+      return;
+    }
+    res.status(200).json({ success: true, data: loan });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function restructureLoanController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    if (req.auth.role !== 'ADMIN') {
+      res.status(403).json({ success: false, message: 'Solo un administrador puede reestructurar préstamos.' });
+      return;
+    }
+    const loanId = loanIdSchema.parse(req.params.loanId);
+    const input = restructureLoanSchema.parse(req.body);
+    const schedule = generateLoanSchedule(input);
+    if (schedule.installments.some(installment => !/^\d{4}-\d{2}-\d{2}$/.test(installment.dueDate))) {
+      res.status(400).json({ success: false, message: 'El cronograma excede el rango de fechas permitido.' });
+      return;
+    }
+    if (schedule.installments.some(installment =>
+      !Number.isSafeInteger(Math.round(installment.totalAmount * 100)) ||
+      installment.totalAmount > 999999999999.99
+    )) {
+      res.status(400).json({ success: false, message: 'Los importes de las cuotas exceden el límite permitido.' });
+      return;
+    }
+    const result = await restructureLoan(req.auth.companyId, loanId, input, schedule);
+    if (result.kind === 'not_found') {
+      res.status(404).json({ success: false, message: 'Préstamo no encontrado.' });
+      return;
+    }
+    if (result.kind === 'conflict') {
+      res.status(409).json({ success: false, message: result.message });
+      return;
+    }
+    res.status(200).json({ success: true, data: result.loan });
+  } catch (error) {
     next(error);
   }
 }
