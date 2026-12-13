@@ -52,6 +52,13 @@ test('customer loan history uses confirmed payments and company-scoped data', as
       id uuid, company_id uuid, loan_id uuid, installment_id uuid, payment_id uuid,
       principal_amount numeric(14,2), interest_amount numeric(14,2)
     ) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE users (
+      company_id uuid, id uuid, full_name text
+    ) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE installment_follow_ups (
+      id uuid, company_id uuid, loan_id uuid, installment_id uuid, created_by_user_id uuid,
+      contact_result text, commitment_date date, notes text, created_at timestamptz
+    ) ON COMMIT DROP`);
     await client.query(`INSERT INTO customers VALUES
       ($1, $2, 'A', 'Ana', 'Perez', 'ACTIVE', NULL, '999111222'), ($3, $4, 'B', 'Other', 'User', 'ACTIVE', NULL, '999333444'),
       ($5, $2, 'C', 'Empty', 'Customer', 'ACTIVE', NULL, '999555666')`,

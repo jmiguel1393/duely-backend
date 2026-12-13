@@ -62,6 +62,34 @@ export const listLoansSchema = z.object({
 
 export type ListLoansInput = z.infer<typeof listLoansSchema>;
 
+export const followUpParamsSchema = z.object({
+  loanId: z.string().uuid(),
+  installmentId: z.string().uuid()
+}).strict();
+
+export const createFollowUpSchema = z.object({
+  contactResult: z.enum(['NO_ANSWER', 'CONTACTED', 'PAYMENT_PROMISE', 'OTHER']),
+  commitmentDate: dateSchema.nullable().optional(),
+  notes: z.string().trim().max(5000).nullable().optional()
+}).strict().superRefine((value, context) => {
+  if (value.contactResult === 'PAYMENT_PROMISE' && !value.commitmentDate) {
+    context.addIssue({ code: 'custom', path: ['commitmentDate'], message: 'Indica la fecha del compromiso de pago.' });
+  }
+  if (value.contactResult !== 'PAYMENT_PROMISE' && value.commitmentDate) {
+    context.addIssue({ code: 'custom', path: ['commitmentDate'], message: 'La fecha de compromiso solo aplica a PAYMENT_PROMISE.' });
+  }
+});
+
+export type CreateFollowUpInput = z.infer<typeof createFollowUpSchema>;
+
+export const listPaymentCommitmentsSchema = z.object({
+  date: dateSchema.optional(),
+  page: positiveInteger.pipe(z.number().int().max(1000000)).default(1),
+  limit: positiveInteger.pipe(z.number().int().max(100)).default(20)
+}).strict();
+
+export type ListPaymentCommitmentsInput = z.infer<typeof listPaymentCommitmentsSchema>;
+
 export const listOverdueLoansSchema = z.object({
   date: dateSchema.optional(),
   from: dateSchema.optional(),
