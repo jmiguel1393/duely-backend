@@ -36,7 +36,8 @@ export async function listLoans(companyId: string, input: ListLoansInput) {
        WHERE installment.status <> 'CANCELLED' AND loan.status <> 'CANCELLED'
      ), loan_totals AS (
        SELECT company_id, loan_id, SUM(total_amount) AS total_debt,
-         SUM(paid) AS paid_amount, SUM(outstanding) AS outstanding_amount
+         SUM(paid) AS paid_amount, SUM(outstanding) AS outstanding_amount,
+         BOOL_OR(outstanding > 0 AND due_date < (NOW() AT TIME ZONE 'America/Lima')::date) AS has_overdue_installments
        FROM installment_balances GROUP BY company_id, loan_id
      ), next_installments AS (
        SELECT DISTINCT ON (company_id, loan_id) company_id, loan_id, id, installment_number,
@@ -48,7 +49,10 @@ export async function listLoans(companyId: string, input: ListLoansInput) {
        loan.id, loan.customer_id AS "customerId", loan.code,
        loan.first_names AS "firstNames", loan.last_names AS "lastNames", loan.business_name AS "businessName",
        loan.phone,
-       loan.status, loan.currency, loan.principal_amount::text AS "principalAmount",
+       CASE WHEN loan.status = 'ACTIVE' AND loan.disbursement_date IS NOT NULL
+           AND COALESCE(totals.has_overdue_installments, false) THEN 'OVERDUE'
+         ELSE loan.status END AS status,
+       loan.currency, loan.principal_amount::text AS "principalAmount",
        loan.installments_count AS "installmentsCount", loan.payment_frequency AS "paymentFrequency",
        loan.start_date::text AS "startDate", loan.disbursement_date::text AS "disbursementDate",
        ROUND(COALESCE(totals.total_debt, 0), 2)::text AS "totalDebt",

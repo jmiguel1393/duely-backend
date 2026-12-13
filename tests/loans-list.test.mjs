@@ -114,6 +114,7 @@ test('loan listing paginates, searches and calculates company-scoped balances', 
     const active = list.data[0];
     assert.equal(active.firstNames, 'Ana');
     assert.equal(active.lastNames, 'Perez');
+    assert.equal(active.status, 'OVERDUE');
     assert.equal(active.phone, '999111222');
     assert.equal(active.principalAmount, '180.01');
     assert.equal(active.totalDebt, '200.01');
