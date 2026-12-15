@@ -70,6 +70,23 @@ test('customers CRUD stays within the authenticated company', async () => {
     assert.equal((await request('', 'GET')).status, 401);
     assert.equal((await request('', 'POST', companyToken, { ...payload, companyId })).status, 400);
     assert.equal((await request('', 'POST', companyToken, { ...payload, phone: '' })).status, 400);
+    assert.equal((await request('', 'POST', companyToken, { ...payload, code: '' })).status, 400);
+
+    const generatedCodeResponse = await request('', 'POST', companyToken, {
+      firstNames: 'Sin', lastNames: 'Codigo', phone: '900000001'
+    });
+    assert.equal(generatedCodeResponse.status, 201);
+    const customerWithoutCode = (await generatedCodeResponse.json()).data;
+    assert.match(customerWithoutCode.code, /^CLI-[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/);
+    await client.query('DELETE FROM customers WHERE id = $1', [customerWithoutCode.id]);
+
+    const nullCodeResponse = await request('', 'POST', companyToken, {
+      code: null, firstNames: 'Codigo', lastNames: 'Nulo', phone: '900000002'
+    });
+    assert.equal(nullCodeResponse.status, 201);
+    const customerWithNullCode = (await nullCodeResponse.json()).data;
+    assert.match(customerWithNullCode.code, /^CLI-/);
+    await client.query('DELETE FROM customers WHERE id = $1', [customerWithNullCode.id]);
 
     const createdResponse = await request('', 'POST', companyToken, payload);
     assert.equal(createdResponse.status, 201);
@@ -103,6 +120,7 @@ test('customers CRUD stays within the authenticated company', async () => {
       VALUES ($1, $2, 'PAID'), ($1, $2, 'CANCELLED')`, [companyId, created.id]);
     const unfiltered = await request('?withoutLoan=false', 'GET', companyToken);
     const unfilteredBody = await unfiltered.json();
+    assert.equal(unfilteredBody.total, 2);
     assert.equal(unfilteredBody.pagination.total, 2);
     assert.equal(unfilteredBody.data.find(customer => customer.id === created.id).loansCount, 3);
     assert.equal(unfilteredBody.data.find(customer => customer.id === second.id).loansCount, 0);
@@ -113,6 +131,7 @@ test('customers CRUD stays within the authenticated company', async () => {
     const firstPage = await request('?page=1&limit=1', 'GET', companyToken);
     const firstPageBody = await firstPage.json();
     assert.equal(firstPageBody.data.length, 1);
+    assert.equal(firstPageBody.total, 2);
     assert.deepEqual(firstPageBody.pagination, { page: 1, limit: 1, total: 2, totalPages: 2 });
     const secondPage = await request('?page=2&limit=1', 'GET', companyToken);
     const secondPageBody = await secondPage.json();
@@ -135,6 +154,7 @@ test('customers CRUD stays within the authenticated company', async () => {
     const noMatch = await request('?search=not-found', 'GET', companyToken);
     const noMatchBody = await noMatch.json();
     assert.deepEqual(noMatchBody.data, []);
+    assert.equal(noMatchBody.total, 0);
     assert.equal(noMatchBody.pagination.total, 0);
     const literalWildcard = await request('?search=%25', 'GET', companyToken);
     assert.equal((await literalWildcard.json()).pagination.total, 0);

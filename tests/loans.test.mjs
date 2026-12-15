@@ -65,7 +65,8 @@ test('loan creation is validated, company-scoped and atomic', async () => {
   const secondCustomerId = randomUUID();
   const tokens = new Map([
     [createHash('sha256').update('company-token').digest('hex'), companyId],
-    [createHash('sha256').update('other-token').digest('hex'), otherCompanyId]
+    [createHash('sha256').update('other-token').digest('hex'), otherCompanyId],
+    [createHash('sha256').update('user-token').digest('hex'), companyId]
   ]);
   const client = await pool.connect();
   const originalConnect = pool.connect;
@@ -80,15 +81,20 @@ test('loan creation is validated, company-scoped and atomic', async () => {
     for (const table of ['customers', 'loans', 'loan_installments', 'loan_collection_days']) {
       await client.query(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS) ON COMMIT DROP`);
     }
-    await client.query('ALTER TABLE loans ADD CONSTRAINT uq_loans_company_code UNIQUE (company_id, code)');
-    await client.query(`CREATE UNIQUE INDEX uq_customer_active_loan ON loans (company_id, customer_id)
-      WHERE status IN ('PENDING_DISBURSEMENT', 'ACTIVE', 'OVERDUE')`);
+    await client.query(`CREATE TEMP TABLE payments (
+      id text, company_id uuid, loan_id uuid, status text, payment_date timestamptz
+    ) ON COMMIT DROP`);
+    await client.query(`CREATE TEMP TABLE payment_allocations (
+      company_id uuid, loan_id uuid, installment_id uuid, payment_id text,
+      principal_amount numeric(14,2), interest_amount numeric(14,2)
+    ) ON COMMIT DROP`);
     await client.query(`INSERT INTO customers (id, company_id, code, first_names, last_names, phone, status)
       VALUES ($1, $2, 'A', 'Ana', 'Perez', '123', 'ACTIVE'),
              ($3, $4, 'B', 'Juan', 'Perez', '123', 'ACTIVE'),
              ($5, $2, 'C', 'Maria', 'Perez', '123', 'INACTIVE'),
              ($6, $2, 'D', 'Luis', 'Perez', '123', 'ACTIVE')`,
     [customerId, companyId, otherCustomerId, otherCompanyId, inactiveCustomerId, secondCustomerId]);
+    await client.query('ALTER TABLE loans ADD CONSTRAINT uq_loans_company_code UNIQUE (company_id, code)');
 
     pool.query = async (query, values) => {
       if (typeof query === 'string' && query.includes('FROM auth_sessions s')) {
@@ -96,7 +102,7 @@ test('loan creation is validated, company-scoped and atomic', async () => {
         return { rows: sessionCompany ? [{
           session_id: randomUUID(), id: randomUUID(), company_id: sessionCompany,
           company_name: 'Test', company_slug: 'test', full_name: 'Test',
-          email: 'test@example.com', role: 'ADMIN'
+          email: 'test@example.com', role: values[0] === createHash('sha256').update('user-token').digest('hex') ? 'USER' : 'ADMIN'
         }] : [] };
       }
       return client.query(query, values);
@@ -168,9 +174,11 @@ test('loan creation is validated, company-scoped and atomic', async () => {
     assert.equal(days.rowCount, 1);
     assert.equal(days.rows[0].day_type, 'DAY_OF_WEEK');
     assert.equal(days.rows[0].day_value, 5);
-    assert.equal((await request({ ...payload, code: 'other-code' })).status, 409);
-    assert.equal((await request({ ...payload, customerId: secondCustomerId })).status, 409);
+    assert.equal((await request({ ...payload, code: 'other-code' })).status, 201);
+    assert.equal((await request({ ...payload, code: 'third-code', customerId: secondCustomerId })).status, 201);
 
+    const sameCustomerLoans = await client.query('SELECT COUNT(*)::int AS count FROM loans WHERE company_id = $1 AND customer_id = $2', [companyId, customerId]);
+    assert.equal(sameCustomerLoans.rows[0].count, 2);
     const { code: _code, ...payloadWithoutCode } = payload;
     const fixedPayload = { ...payloadWithoutCode, customerId: secondCustomerId,
       interestType: 'MONTO', interestValue: 10.25, collectionDays: [{ type: 'DIA_MES', value: 31 }] };
@@ -179,7 +187,7 @@ test('loan creation is validated, company-scoped and atomic', async () => {
     failInstallment = true;
     assert.equal((await request(fixedPayload)).status, 500);
     failInstallment = false;
-    assert.equal((await client.query('SELECT id FROM loans WHERE customer_id = $1', [secondCustomerId])).rowCount, 0);
+    assert.equal((await client.query('SELECT id FROM loans WHERE customer_id = $1', [secondCustomerId])).rowCount, 1);
     collideGeneratedOnce = true;
     const fixedResponse = await request(fixedPayload);
     assert.equal(fixedResponse.status, 201);
@@ -195,6 +203,34 @@ test('loan creation is validated, company-scoped and atomic', async () => {
     const otherGenerated = await request({ ...fixedPayload, customerId: otherCustomerId }, 'other-token');
     assert.equal(otherGenerated.status, 201);
     assert.notEqual((await otherGenerated.json()).data.code, fixedLoan.code);
+
+    const detail = await fetch(`${url}/${created.id}`, { headers: { Cookie: 'duely_session=company-token' } });
+    assert.equal(detail.status, 200);
+    const detailBody = (await detail.json()).data;
+    assert.equal(detailBody.installments.length, 2);
+    assert.equal(detailBody.totalDebt, '1100.00');
+
+    const restructurePayload = {
+      principalAmount: 1000, installmentsCount: 4, paymentFrequency: 'SEMANAL',
+      interestType: 'PORCENTAJE', interestMode: 'TOTAL_PRESTAMO', interestValue: 10,
+      startDate: '2026-12-12', disbursementDate: '2026-12-12',
+      collectionDays: [{ type: 'DIA_SEMANA', value: 'VIERNES' }]
+    };
+    const edit = (token, body = restructurePayload) => fetch(`${url}/${created.id}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: `duely_session=${token}` },
+      body: JSON.stringify(body)
+    });
+    assert.equal((await edit('user-token')).status, 403);
+    assert.equal((await edit('other-token')).status, 404);
+    assert.equal((await edit('company-token', { ...restructurePayload, customerId })).status, 400);
+    const restructured = await edit('company-token');
+    assert.equal(restructured.status, 200);
+    const restructuredBody = (await restructured.json()).data;
+    assert.equal(restructuredBody.installmentsCount, 4);
+    assert.equal(restructuredBody.schedule.installments.length, 4);
+    const rebuilt = await client.query('SELECT installment_number, total_amount::text FROM loan_installments WHERE loan_id = $1 ORDER BY installment_number', [created.id]);
+    assert.equal(rebuilt.rowCount, 4);
+    assert.deepEqual(rebuilt.rows.map(row => row.total_amount), ['275.00', '275.00', '275.00', '275.00']);
   } finally {
     if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     pool.connect = originalConnect;

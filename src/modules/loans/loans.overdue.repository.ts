@@ -19,6 +19,7 @@ export async function listOverdueLoans(companyId: string, input: ListOverdueLoan
          AND l.disbursement_date IS NOT NULL AND l.disbursement_date <= today.today
          AND li.status <> 'CANCELLED'
          AND li.due_date <= $2::date
+         AND ($6::boolean = false OR li.due_date >= $3::date)
      ), pending_payments AS (
        SELECT pa.company_id, pa.loan_id, pa.installment_id,
          json_agg(DISTINCT pa.payment_id ORDER BY pa.payment_id) AS payment_ids,
@@ -76,11 +77,30 @@ export async function listOverdueLoans(companyId: string, input: ListOverdueLoan
          currency, first_names AS "firstNames", last_names AS "lastNames", business_name AS "businessName",
          phone,
          ROUND(overdue_amount, 2)::text AS "overdueAmount", days_overdue AS "daysOverdue",
-         installments AS "overdueInstallments", first_due_date, has_due_date_in_filter
+         installments AS "overdueInstallments",
+         COALESCE((
+          SELECT json_agg(json_build_object(
+            'id', f.id,
+            'installmentId', f.installment_id,
+            'installmentNumber', li.installment_number,
+            'contactResult', f.contact_result,
+            'commitmentDate', f.commitment_date::text,
+            'notes', f.notes,
+            'createdAt', f.created_at,
+            'createdByUserId', f.created_by_user_id,
+            'createdByName', u.full_name
+          ) ORDER BY f.created_at DESC, f.id DESC)
+          FROM installment_follow_ups f
+          JOIN loan_installments li ON li.company_id = f.company_id AND li.loan_id = f.loan_id AND li.id = f.installment_id
+          JOIN users u ON u.company_id = f.company_id AND u.id = f.created_by_user_id
+          WHERE f.company_id = $1 AND f.loan_id = loan_groups.loan_id
+            AND f.installment_id IN (SELECT installment_id FROM overdue WHERE overdue.loan_id = loan_groups.loan_id)
+        ), '[]'::json) AS "followUps",
+         first_due_date, has_due_date_in_filter
        FROM loan_groups ORDER BY has_due_date_in_filter DESC, first_due_date, loan_id LIMIT $4 OFFSET $5
      ) page ON TRUE
      ORDER BY page.has_due_date_in_filter DESC, page.first_due_date, page.id`,
-    [companyId, input.date ?? input.to, input.date ?? input.from, input.limit, (input.page - 1) * input.limit]
+    [companyId, input.date ?? input.to, input.date ?? input.from, input.limit, (input.page - 1) * input.limit, input.dueOnly]
   );
   const total = Number(result.rows[0].total);
   return {

@@ -29,6 +29,14 @@ export const createPaymentSchema = z.object({
 
 export type CreatePaymentInput = z.infer<typeof createPaymentSchema>;
 
+export const settleLoanSchema = z.object({
+  paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'YAPE', 'PLIN', 'DEPOSIT', 'OTHER']),
+  reference: z.string().trim().min(1).max(100).nullable().optional(),
+  observations: z.string().trim().max(5000).nullable().optional()
+}).strict();
+
+export type SettleLoanInput = z.infer<typeof settleLoanSchema>;
+
 export const listPaymentsSchema = z.object({
   page: positiveInteger.pipe(z.number().int().max(1000000)).default(1),
   limit: positiveInteger.pipe(z.number().int().max(100)).default(20),

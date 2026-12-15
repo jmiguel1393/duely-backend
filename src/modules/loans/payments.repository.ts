@@ -1,14 +1,15 @@
 import type { PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
 
 import { pool } from '../../infrastructure/database/connection.js';
-import type { CreatePaymentInput, ListPaymentsInput, ListPendingPaymentsInput } from './payments.schemas.js';
+import type { CreatePaymentInput, ListPaymentsInput, ListPendingPaymentsInput, SettleLoanInput } from './payments.schemas.js';
 
 export async function listPendingPayments(companyId: string, input: ListPendingPaymentsInput) {
   const result = await pool.query(
     `WITH filtered AS (
        SELECT p.id, p.loan_id AS "loanId", l.code AS "loanCode", p.customer_id AS "customerId",
          c.first_names AS "firstNames", c.last_names AS "lastNames", pa.installment_id AS "installmentId",
-         li.installment_number AS "installmentNumber", li.due_date::text AS "dueDate", p.amount::text AS amount,
+         li.installment_number AS "installmentNumber", li.due_date::text AS "dueDate", li.total_amount::text AS "installmentTotalAmount", p.amount::text AS amount,
          p.payment_method AS "paymentMethod", p.reference, p.observations, p.payment_date AS "paymentDate",
          p.received_by_user_id AS "receivedByUserId", u.full_name AS "receivedByName", p.status
        FROM payments p
@@ -401,7 +402,7 @@ export async function listPayments(companyId: string, input: ListPaymentsInput) 
          p.customer_id AS "customerId", c.first_names AS "firstNames", c.last_names AS "lastNames",
          c.business_name AS "businessName", c.phone,
          pa.installment_id AS "installmentId", li.installment_number AS "installmentNumber",
-         li.due_date::text AS "dueDate", p.amount::text AS amount,
+         li.due_date::text AS "dueDate", li.total_amount::text AS "installmentTotalAmount", p.amount::text AS amount,
          pa.principal_amount::text AS "principalAmount", pa.interest_amount::text AS "interestAmount",
          p.payment_method AS "paymentMethod", p.reference, p.observations,
          p.payment_date AS "paymentDate", p.status,
@@ -445,4 +446,126 @@ export async function listPayments(companyId: string, input: ListPaymentsInput) 
     data: result.rows.filter(row => row.id !== null).map(({ total: _total, ...payment }) => payment),
     pagination: { page: input.page, limit: input.limit, total, totalPages: Math.ceil(total / input.limit) }
   };
+}
+
+export async function settleLoan(companyId: string, adminId: string, loanId: string, input: SettleLoanInput) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const loan = await client.query(
+      `SELECT customer_id, status, disbursement_date,
+         disbursement_date <= (statement_timestamp() AT TIME ZONE 'America/Lima')::date AS disbursed
+       FROM loans WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+      [companyId, loanId]
+    );
+    if (!loan.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+    if (loan.rows[0].status === 'PAID') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo ya está liquidado.' };
+    }
+    if (loan.rows[0].status === 'CANCELLED' || !loan.rows[0].disbursed || !['ACTIVE', 'OVERDUE'].includes(loan.rows[0].status)) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo no está disponible para liquidación.' };
+    }
+
+    const blocked = await client.query(
+      `SELECT 1
+       FROM payments p
+       JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.loan_id = p.loan_id AND pa.payment_id = p.id
+       WHERE p.company_id = $1 AND p.loan_id = $2
+         AND (p.status = 'PENDING' OR (p.status = 'CONFIRMED' AND p.payment_date > statement_timestamp()))
+       LIMIT 1`,
+      [companyId, loanId]
+    );
+    if (blocked.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo tiene pagos pendientes o con fecha futura.' };
+    }
+
+    const installments = await client.query(
+      `WITH confirmed AS (
+         SELECT pa.installment_id,
+           COALESCE(SUM(pa.principal_amount), 0) AS principal_paid,
+           COALESCE(SUM(pa.interest_amount), 0) AS interest_paid
+         FROM payment_allocations pa
+         JOIN payments p ON p.company_id = pa.company_id AND p.loan_id = pa.loan_id AND p.id = pa.payment_id
+         WHERE pa.company_id = $1 AND pa.loan_id = $2
+           AND p.status = 'CONFIRMED' AND p.payment_date <= statement_timestamp()
+         GROUP BY pa.installment_id
+       )
+       SELECT li.id, li.installment_number AS "installmentNumber",
+         GREATEST(li.principal_amount - COALESCE(c.principal_paid, 0), 0)::text AS "principalAmount",
+         GREATEST(li.interest_amount - COALESCE(c.interest_paid, 0), 0)::text AS "interestAmount"
+       FROM loan_installments li
+       LEFT JOIN confirmed c ON c.installment_id = li.id
+       WHERE li.company_id = $1 AND li.loan_id = $2 AND li.status <> 'CANCELLED'
+         AND GREATEST(li.principal_amount - COALESCE(c.principal_paid, 0), 0) +
+             GREATEST(li.interest_amount - COALESCE(c.interest_paid, 0), 0) > 0
+       ORDER BY li.installment_number, li.id
+       FOR UPDATE OF li`,
+      [companyId, loanId]
+    );
+    if (!installments.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo no tiene saldo pendiente.' };
+    }
+
+    const payments = [];
+    let settledAmount = 0;
+    for (const installment of installments.rows) {
+      const paymentId = randomUUID();
+      const amount = Math.round((Number(installment.principalAmount) + Number(installment.interestAmount)) * 100);
+      settledAmount += amount;
+      await client.query(
+        `INSERT INTO payments (
+           id, company_id, loan_id, customer_id, amount, payment_method, reference, observations,
+           received_by_user_id, payment_date, status, approved_at, approved_by_user_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(), 'CONFIRMED', clock_timestamp(), $9)`,
+        [paymentId, companyId, loanId, loan.rows[0].customer_id, amount / 100,
+          input.paymentMethod, input.reference ?? null, input.observations ?? null, adminId]
+      );
+      await client.query(
+        `INSERT INTO payment_allocations (
+           company_id, payment_id, loan_id, installment_id, principal_amount, interest_amount
+         ) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [companyId, paymentId, loanId, installment.id, installment.principalAmount, installment.interestAmount]
+      );
+      await client.query(
+        `UPDATE loan_installments SET paid_amount = total_amount, status = 'PAID', updated_at = NOW()
+         WHERE company_id = $1 AND loan_id = $2 AND id = $3`,
+        [companyId, loanId, installment.id]
+      );
+      payments.push({
+        id: paymentId,
+        installmentId: installment.id,
+        installmentNumber: installment.installmentNumber,
+        amount: (amount / 100).toFixed(2),
+        status: 'CONFIRMED',
+        allocationStatus: 'FINAL'
+      });
+    }
+
+    await client.query(
+      `UPDATE loans SET status = 'PAID', updated_at = NOW() WHERE company_id = $1 AND id = $2`,
+      [companyId, loanId]
+    );
+    await client.query('COMMIT');
+    return {
+      kind: 'settled' as const,
+      settlement: {
+        loanId,
+        status: 'PAID',
+        amount: (settledAmount / 100).toFixed(2),
+        payments
+      }
+    };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
