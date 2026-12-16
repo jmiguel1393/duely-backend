@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 
 import { pool } from '../../infrastructure/database/connection.js';
-import type { CreatePaymentInput, ListPaymentsInput, ListPendingPaymentsInput, SettleLoanInput } from './payments.schemas.js';
+import type { CreatePaymentInput, ListPaymentsInput, ListPendingPaymentsInput, SettleLoanInput, UpdatePendingPaymentInput } from './payments.schemas.js';
 
 export async function listPendingPayments(companyId: string, input: ListPendingPaymentsInput) {
   const result = await pool.query(
@@ -176,6 +176,7 @@ export async function createInstallmentPayment(
     if (!inserted.rowCount) {
       const raced = await findExistingPayment(client, companyId, userId, loanId, installmentId, input);
       await client.query('COMMIT');
+      if (raced?.isLate) return { kind: 'conflict' as const, message: 'El pago está retrasado y no se puede modificar.' };
       if (!raced?.matches) return { kind: 'conflict' as const, message: 'El identificador del pago ya está en uso.' };
       const { matches: _matches, ...payment } = raced;
       return { kind: 'created' as const, payment, replayed: true };
@@ -568,4 +569,111 @@ export async function settleLoan(companyId: string, adminId: string, loanId: str
   } finally {
     client.release();
   }
+}
+
+export async function updatePendingPayment(
+  companyId: string,
+  paymentId: string,
+  input: UpdatePendingPaymentInput
+) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const paymentResult = await client.query(
+      `SELECT p.id, p.loan_id, p.amount::text AS amount, p.status, pa.installment_id
+       FROM payments p
+       JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.payment_id = p.id AND pa.loan_id = p.loan_id
+       WHERE p.company_id = $1 AND p.id = $2
+         AND (SELECT COUNT(*) FROM payment_allocations all_pa
+              WHERE all_pa.company_id = p.company_id AND all_pa.payment_id = p.id) = 1
+       FOR UPDATE OF p`,
+      [companyId, paymentId]
+    );
+    if (!paymentResult.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+    const payment = paymentResult.rows[0];
+    if (payment.status !== 'PENDING') {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'Solo se pueden editar pagos pendientes.' };
+    }
+
+    const installment = await client.query(
+      `SELECT li.id, li.status, l.status AS loan_status
+       FROM loan_installments li
+       JOIN loans l ON l.company_id = li.company_id AND l.id = li.loan_id
+       WHERE li.company_id = $1 AND li.loan_id = $2 AND li.id = $3
+       FOR UPDATE OF li, l`,
+      [companyId, payment.loan_id, payment.installment_id]
+    );
+    if (!installment.rowCount) {
+      await client.query('ROLLBACK');
+      return { kind: 'not_found' as const };
+    }
+    if (installment.rows[0].status === 'CANCELLED' || !['ACTIVE', 'OVERDUE'].includes(installment.rows[0].loan_status)) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'El préstamo o la cuota ya no admite cambios.' };
+    }
+
+    const amount = input.amount ?? payment.amount;
+    const amounts = await getPaymentBalance(client, companyId, payment.loan_id, payment.installment_id, amount);
+    if (amounts.has_future_payment) {
+      await client.query('ROLLBACK');
+      return { kind: 'conflict' as const, message: 'La cuota tiene pagos confirmados con fecha futura; revísalos antes de editar otro pago.' };
+    }
+    if (amounts.settled || !amounts.fits) {
+      await client.query('ROLLBACK');
+      return {
+        kind: 'conflict' as const,
+        message: amounts.settled ? 'La cuota ya está pagada.' : `El pago excede el saldo pendiente de ${amounts.total}.`
+      };
+    }
+
+    const assignments: string[] = [];
+    const values: unknown[] = [companyId, paymentId];
+    const addAssignment = (column: string, value: unknown): void => {
+      values.push(value);
+      assignments.push(`${column} = $${values.length}`);
+    };
+    if (input.amount !== undefined) addAssignment('amount', input.amount);
+    if (input.paymentMethod !== undefined) addAssignment('payment_method', input.paymentMethod);
+    if (input.reference !== undefined) addAssignment('reference', input.reference);
+    if (input.observations !== undefined) addAssignment('observations', input.observations);
+    assignments.push('updated_at = NOW()');
+
+    await client.query(
+      `UPDATE payments SET ${assignments.join(', ')}
+       WHERE company_id = $1 AND id = $2 AND status = 'PENDING'`,
+      values
+    );
+    await client.query(
+      `UPDATE payment_allocations SET principal_amount = $4, interest_amount = $5
+       WHERE company_id = $1 AND payment_id = $2 AND loan_id = $3`,
+      [companyId, paymentId, payment.loan_id, amounts.principal_allocation, amounts.interest_allocation]
+    );
+    const updated = await getPendingPayment(client, companyId, paymentId);
+    await client.query('COMMIT');
+    return { kind: 'updated' as const, payment: updated };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function getPendingPayment(client: PoolClient, companyId: string, paymentId: string) {
+  const result = await client.query(
+    `SELECT p.id, p.loan_id AS "loanId", p.customer_id AS "customerId",
+       pa.installment_id AS "installmentId", p.amount::text AS amount,
+       pa.principal_amount::text AS "principalAmount", pa.interest_amount::text AS "interestAmount",
+       p.payment_method AS "paymentMethod", p.reference, p.observations,
+       p.payment_date AS "paymentDate", p.status, p.updated_at AS "updatedAt"
+     FROM payments p
+     JOIN payment_allocations pa ON pa.company_id = p.company_id AND pa.payment_id = p.id AND pa.loan_id = p.loan_id
+     WHERE p.company_id = $1 AND p.id = $2`,
+    [companyId, paymentId]
+  );
+  return result.rows[0];
 }

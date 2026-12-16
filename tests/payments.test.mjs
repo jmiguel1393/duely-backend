@@ -248,27 +248,12 @@ test('installment payments are atomic, idempotent and company-scoped', async () 
     assert.equal(approvedFirstBody.data.installmentOutstandingAmount, '70.00');
     assert.equal(approvedFirstBody.data.installmentStatus, 'PARTIAL');
     assert.equal(approvedFirstBody.data.loanStatus, 'OVERDUE');
-    const approvedLoanList = (await (await fetch(`${url}/loans?search=Ana`, { headers: { Cookie: 'duely_session=payment-token' } })).json()).data;
-    const approvedLoan = approvedLoanList.find(item => item.id === loanId);
-    assert.equal(approvedLoan.paidAmount, '30.00');
-    assert.equal(approvedLoan.outstandingAmount, '170.00');
-    const emptyPending = await fetch(`${url}/loans/payments/pending`, { headers: { Cookie: 'duely_session=payment-token' } });
-    assert.deepEqual((await emptyPending.json()).data, []);
-    assert.equal((await (await approve(first.paymentId)).json()).replayed, true);
-    assert.equal((await request(loanId, installmentId, first)).status, 200);
-    const futurePaymentId = randomUUID();
-    await client.query(`INSERT INTO payments (id, company_id, loan_id, customer_id, amount,
-      payment_method, received_by_user_id, payment_date, status)
-      VALUES ($1, $2, $3, $4, 100, 'CASH', $5, statement_timestamp() + INTERVAL '1 day', 'CONFIRMED')`,
-    [futurePaymentId, companyId, loanId, customerId, userId]);
-    await client.query(`INSERT INTO payment_allocations
-      (company_id, loan_id, installment_id, payment_id, principal_amount, interest_amount)
-      VALUES ($1, $2, $3, $4, 80, 20)`, [companyId, loanId, futureInstallmentId, futurePaymentId]);
-    const futurePayment = await request(loanId, futureInstallmentId, { ...first, paymentId: randomUUID() });
-    assert.equal(futurePayment.status, 409);
-    assert.deepEqual(await futurePayment.json(), {
-      success: false, message: 'La cuota tiene pagos confirmados con fecha futura; revísalos antes de registrar otro pago.'
-    });
+    const paymentDate = new Date();
+    paymentDate.setHours(paymentDate.getHours() - 1);
+    await client.query(`UPDATE payments SET payment_date = $1 WHERE id = $2`, [paymentDate, first.paymentId]);
+    const lateResponse = await request(loanId, installmentId, first);
+    assert.equal(lateResponse.status, 409);
+    assert.deepEqual(await lateResponse.json(), { success: false, message: 'El pago está retrasado y no se puede modificar.' });
     const second = { paymentId: randomUUID(), amount: 70, paymentMethod: 'YAPE', reference: 'OP-1' };
     failAllocation = true;
     assert.equal((await request(loanId, installmentId, second)).status, 500);

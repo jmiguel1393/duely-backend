@@ -29,6 +29,17 @@ export const createPaymentSchema = z.object({
 
 export type CreatePaymentInput = z.infer<typeof createPaymentSchema>;
 
+export const updatePendingPaymentSchema = z.object({
+  amount: z.number().positive().max(999999999999.99).multipleOf(0.01).optional(),
+  paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'YAPE', 'PLIN', 'DEPOSIT', 'OTHER']).optional(),
+  reference: z.string().trim().min(1).max(100).nullable().optional(),
+  observations: z.string().trim().max(5000).nullable().optional()
+}).strict().refine(value => Object.keys(value).length > 0, {
+  message: 'Debes proporcionar al menos un campo para actualizar.'
+});
+
+export type UpdatePendingPaymentInput = z.infer<typeof updatePendingPaymentSchema>;
+
 export const settleLoanSchema = z.object({
   paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'YAPE', 'PLIN', 'DEPOSIT', 'OTHER']),
   reference: z.string().trim().min(1).max(100).nullable().optional(),

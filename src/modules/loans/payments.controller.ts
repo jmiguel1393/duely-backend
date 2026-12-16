@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 
-import { approveInstallmentPayment, approveInstallmentPayments, createInstallmentPayment, listPayments, listPendingPayments, rejectPendingPayment, settleLoan } from './payments.repository.js';
-import { bulkApprovePaymentsSchema, createPaymentSchema, listPaymentsSchema, listPendingPaymentsSchema, paymentApprovalParamsSchema, paymentParamsSchema, rejectPaymentSchema, settleLoanSchema } from './payments.schemas.js';
+import { approveInstallmentPayment, approveInstallmentPayments, createInstallmentPayment, listPayments, listPendingPayments, rejectPendingPayment, settleLoan, updatePendingPayment } from './payments.repository.js';
+import { bulkApprovePaymentsSchema, createPaymentSchema, listPaymentsSchema, listPendingPaymentsSchema, paymentApprovalParamsSchema, paymentParamsSchema, rejectPaymentSchema, settleLoanSchema, updatePendingPaymentSchema } from './payments.schemas.js';
 
 export async function rejectPendingPaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -153,6 +153,33 @@ export async function settleLoanController(req: Request, res: Response, next: Ne
       return;
     }
     res.status(200).json({ success: true, data: result.settlement });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updatePendingPaymentController(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.auth) {
+      res.status(401).json({ success: false, message: 'Usuario no autenticado.' });
+      return;
+    }
+    if (req.auth.role !== 'ADMIN') {
+      res.status(403).json({ success: false, message: 'Solo un administrador puede editar pagos.' });
+      return;
+    }
+    const { paymentId } = paymentApprovalParamsSchema.parse(req.params);
+    const input = updatePendingPaymentSchema.parse(req.body);
+    const result = await updatePendingPayment(req.auth.companyId, paymentId, input);
+    if (result.kind === 'not_found') {
+      res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+      return;
+    }
+    if (result.kind === 'conflict') {
+      res.status(409).json({ success: false, message: result.message });
+      return;
+    }
+    res.status(200).json({ success: true, data: { ...result.payment, allocationStatus: 'PROVISIONAL' } });
   } catch (error) {
     next(error);
   }
