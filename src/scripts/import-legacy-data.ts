@@ -88,7 +88,6 @@ const FREQUENCIES: Record<string, PaymentFrequency> = {
 };
 
 const SKIP_REASON_MESSAGES: Record<string, string> = {
-  MULTIPLE_CURRENT_LOANS_FOR_CUSTOMER: 'El cliente tiene más de un préstamo vigente en los datos de origen.',
   UNSUPPORTED_PAYMENT_FREQUENCY: 'La frecuencia de pago no está soportada por el importador.',
   INVALID_PAYMENTS_MADE: 'El número de pagos realizados es inválido o supera el plazo del préstamo.',
   OPENING_AMOUNT_DOES_NOT_MATCH_BALANCE: 'El monto pagado calculado no coincide con el saldo pendiente exportado.',
@@ -129,11 +128,11 @@ function cents(value: number): number {
 
 async function loadSource(): Promise<ImportSource> {
   const [customerFile, loanFiles] = await Promise.all([
-    readFile(new URL('../../customer-data.json', import.meta.url), 'utf8'),
+    readFile(new URL('../../customers.json', import.meta.url), 'utf8'),
     Promise.all([
-      'loans-data.json',
-      'loans-data-1.json',
-      'loans-data-2.json'
+      'loans.json',
+      'loans-1.json',
+      'loans-2.json'
     ].map(file => readFile(new URL(`../../${file}`, import.meta.url), 'utf8')))
   ]);
 
@@ -212,24 +211,10 @@ function prepareLoans(source: ImportSource, today: string): {
     reasonsByLoan.set(loanId, reasons);
   };
   const candidates = new Map<string, Omit<PreparedLoan, 'status'>>();
-  const loanCountsByCustomer = new Map<string, number>();
-
-  for (const loan of source.loans) {
-    loanCountsByCustomer.set(
-      loan.customer.id,
-      (loanCountsByCustomer.get(loan.customer.id) ?? 0) + 1
-    );
-  }
-
   for (const loan of source.loans) {
     const legacy = source.loanById.get(loan.id);
     const customer = source.customerById.get(loan.customer.id);
     if (!legacy || !customer) continue;
-
-    if ((loanCountsByCustomer.get(loan.customer.id) ?? 0) > 1) {
-      addReason(loan.id, 'MULTIPLE_CURRENT_LOANS_FOR_CUSTOMER');
-      continue;
-    }
 
     const frequency = FREQUENCIES[loan.paymentFrequency];
     if (!frequency) {

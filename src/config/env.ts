@@ -22,7 +22,7 @@ const parsedEnv = envSchema.parse(process.env);
 export const env = {
   ...parsedEnv,
   DATABASE_SSL: parsedEnv.DATABASE_SSL === undefined
-    ? parsedEnv.NODE_ENV === 'production'
+    ? undefined
     : parsedEnv.DATABASE_SSL === 'true',
   DATABASE_SSL_REJECT_UNAUTHORIZED: parsedEnv.DATABASE_SSL_REJECT_UNAUTHORIZED === 'true'
 };
