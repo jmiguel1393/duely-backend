@@ -152,13 +152,15 @@ export async function restructureLoan(
     }
     if (!['ACTIVE', 'OVERDUE', 'PENDING_DISBURSEMENT'].includes(existing.rows[0].status)) {
       await client.query('ROLLBACK');
-      return { kind: 'conflict' as const, message: 'Solo se pueden reestructurar préstamos activos o pendientes de desembolso.' };
+      return { kind: 'conflict' as const, message: 'Solo se pueden reestructurar préstamos activos, vencidos o pendientes de desembolso.' };
     }
-    const allocations = await client.query(
-      `SELECT 1 FROM payment_allocations WHERE company_id = $1 AND loan_id = $2 LIMIT 1`,
+    const payments = await client.query(
+      `SELECT 1 FROM payments
+       WHERE company_id = $1 AND loan_id = $2 AND status IN ('PENDING', 'CONFIRMED')
+       LIMIT 1`,
       [companyId, loanId]
     );
-    if (allocations.rowCount) {
+    if (payments.rowCount) {
       await client.query('ROLLBACK');
       return { kind: 'conflict' as const, message: 'El préstamo ya tiene pagos y no puede reestructurarse.' };
     }
