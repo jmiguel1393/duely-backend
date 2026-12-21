@@ -59,6 +59,6 @@ BEGIN
      ) THEN
     ALTER TABLE payment_allocations
       ADD CONSTRAINT fk_payment_allocations_payment
-      FOREIGN KEY (payment_id) REFERENCES payments(id);
+      FOREIGN KEY (payment_id) REFERENCES payments(id) ON UPDATE CASCADE;
   END IF;
 END $$;

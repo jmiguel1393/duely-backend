@@ -30,6 +30,7 @@ export const createPaymentSchema = z.object({
 export type CreatePaymentInput = z.infer<typeof createPaymentSchema>;
 
 export const updatePendingPaymentSchema = z.object({
+  paymentId: z.string().trim().regex(/^(?:[A-Za-z0-9]{5,100}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[1-8][0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12})$/).optional(),
   amount: z.number().positive().max(999999999999.99).multipleOf(0.01).optional(),
   paymentMethod: z.enum(['CASH', 'BANK_TRANSFER', 'YAPE', 'PLIN', 'DEPOSIT', 'OTHER']).optional(),
   reference: z.string().trim().min(1).max(100).nullable().optional(),

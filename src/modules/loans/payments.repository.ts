@@ -630,12 +630,25 @@ export async function updatePendingPayment(
       };
     }
 
+    const newPaymentId = input.paymentId ?? paymentId;
+    if (newPaymentId !== paymentId) {
+      const existingId = await client.query(
+        `SELECT id FROM payments WHERE id = $1 LIMIT 1`,
+        [newPaymentId]
+      );
+      if (existingId.rowCount) {
+        await client.query('ROLLBACK');
+        return { kind: 'conflict' as const, message: 'El identificador del pago ya está en uso.' };
+      }
+    }
+
     const assignments: string[] = [];
     const values: unknown[] = [companyId, paymentId];
     const addAssignment = (column: string, value: unknown): void => {
       values.push(value);
       assignments.push(`${column} = $${values.length}`);
     };
+    if (input.paymentId !== undefined) addAssignment('id', input.paymentId);
     if (input.amount !== undefined) addAssignment('amount', input.amount);
     if (input.paymentMethod !== undefined) addAssignment('payment_method', input.paymentMethod);
     if (input.reference !== undefined) addAssignment('reference', input.reference);
@@ -648,11 +661,12 @@ export async function updatePendingPayment(
       values
     );
     await client.query(
-      `UPDATE payment_allocations SET principal_amount = $4, interest_amount = $5
-       WHERE company_id = $1 AND payment_id = $2 AND loan_id = $3`,
-      [companyId, paymentId, payment.loan_id, amounts.principal_allocation, amounts.interest_allocation]
+      `UPDATE payment_allocations
+       SET payment_id = $6, principal_amount = $4, interest_amount = $5
+       WHERE company_id = $1 AND payment_id IN ($2, $6) AND loan_id = $3`,
+      [companyId, paymentId, payment.loan_id, amounts.principal_allocation, amounts.interest_allocation, newPaymentId]
     );
-    const updated = await getPendingPayment(client, companyId, paymentId);
+    const updated = await getPendingPayment(client, companyId, newPaymentId);
     await client.query('COMMIT');
     return { kind: 'updated' as const, payment: updated };
   } catch (error) {

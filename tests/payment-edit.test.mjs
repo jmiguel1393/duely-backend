@@ -86,9 +86,16 @@ test('only an admin can edit a pending payment and its allocation is recalculate
     assert.equal((await patch({ amount: 40 }, 'user-token')).status, 403);
     assert.equal((await patch({})).status, 400);
     assert.equal((await patch({ amount: 101 })).status, 409);
-    assert.equal((await patch({ paymentId: 'OTHER' })).status, 400);
+    assert.equal((await patch({ paymentId: 'OTHER' })).status, 200);
 
-    const response = await patch({ amount: 45, paymentMethod: 'YAPE', reference: 'EDIT-1', observations: 'Corregido' });
+    const renamedUrl = `http://127.0.0.1:${server.address().port}/api/loans/payments/OTHER`;
+    const patchRenamed = (body, token = 'admin-token') => fetch(renamedUrl, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Cookie: `duely_session=${token}` } : {}) },
+      body: JSON.stringify(body)
+    });
+
+    const response = await patchRenamed({ amount: 45, paymentMethod: 'YAPE', reference: 'EDIT-1', observations: 'Corregido' });
     assert.equal(response.status, 200);
     const body = (await response.json()).data;
     assert.equal(body.amount, '45.00');
@@ -98,9 +105,9 @@ test('only an admin can edit a pending payment and its allocation is recalculate
     assert.equal(body.status, 'PENDING');
     assert.equal(body.allocationStatus, 'PROVISIONAL');
 
-    await client.query("UPDATE payments SET status = 'CONFIRMED' WHERE id = $1", [paymentId]);
-    assert.equal((await patch({ amount: 25 })).status, 409);
-    assert.equal((await patch({ amount: 25 }, 'admin-token')).status, 409);
+    await client.query("UPDATE payments SET status = 'CONFIRMED' WHERE id = $1", ['OTHER']);
+    assert.equal((await patchRenamed({ amount: 25 })).status, 409);
+    assert.equal((await patchRenamed({ amount: 25 }, 'admin-token')).status, 409);
   } finally {
     if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     pool.query = originalQuery;
