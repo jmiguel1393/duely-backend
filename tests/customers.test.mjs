@@ -29,6 +29,7 @@ test('customers CRUD stays within the authenticated company', async () => {
     await client.query(`CREATE TEMP TABLE loans (
       company_id uuid NOT NULL, customer_id uuid NOT NULL, status text NOT NULL
     ) ON COMMIT DROP`);
+    await client.query('ALTER TABLE customers ALTER COLUMN phone DROP NOT NULL');
 
     pool.query = async (query, values) => {
       if (typeof query === 'string' && query.includes('FROM auth_sessions s')) {
@@ -69,7 +70,8 @@ test('customers CRUD stays within the authenticated company', async () => {
 
     assert.equal((await request('', 'GET')).status, 401);
     assert.equal((await request('', 'POST', companyToken, { ...payload, companyId })).status, 400);
-    assert.equal((await request('', 'POST', companyToken, { ...payload, phone: '' })).status, 400);
+    assert.equal((await request('', 'POST', companyToken, { ...payload, phone: '' })).status, 201);
+    assert.equal((await request('', 'POST', companyToken, { ...payload, code: 'SIN-TEL', phone: '' })).status, 201);
     assert.equal((await request('', 'POST', companyToken, { ...payload, code: '' })).status, 400);
 
     const generatedCodeResponse = await request('', 'POST', companyToken, {

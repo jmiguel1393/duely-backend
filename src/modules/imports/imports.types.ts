@@ -7,7 +7,7 @@ export interface CustomerImport extends ImportRow {
   firstNames: string;
   lastNames: string;
   businessName?: string;
-  phone: string;
+  phone?: string;
   address?: string;
 }
 

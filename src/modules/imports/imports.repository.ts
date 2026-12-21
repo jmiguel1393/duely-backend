@@ -230,7 +230,7 @@ export async function confirmImportBatch(
           customer.firstNames,
           customer.lastNames,
           customer.businessName ?? null,
-          customer.phone,
+          customer.phone?.trim() || null,
           customer.address ?? null
         ]
       );

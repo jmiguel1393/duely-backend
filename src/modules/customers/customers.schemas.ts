@@ -5,7 +5,10 @@ const customerFields = {
   firstNames: z.string().trim().min(1).max(150),
   lastNames: z.string().trim().min(1).max(150),
   businessName: z.string().trim().max(180).nullable().optional(),
-  phone: z.string().trim().min(1).max(30),
+  phone: z.preprocess(
+    value => value === '' ? null : value,
+    z.string().trim().min(1).max(30).nullable().optional()
+  ),
   address: z.string().trim().nullable().optional()
 };
 

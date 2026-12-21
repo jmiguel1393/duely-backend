@@ -66,7 +66,7 @@ export async function createCustomer(companyId: string, input: CreateCustomerInp
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING ${customerColumns}`,
     [companyId, code, input.firstNames, input.lastNames,
-      input.businessName ?? null, input.phone, input.address ?? null]
+      input.businessName ?? null, input.phone ?? null, input.address ?? null]
   );
   return result.rows[0];
 }

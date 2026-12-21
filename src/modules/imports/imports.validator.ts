@@ -82,11 +82,6 @@ function validateInternalData(data: ImportData): ImportError[] {
       addError(errors, 'Clientes', customer.rowNumber, 'apellidos',
         'Los apellidos son obligatorios.');
     }
-
-    if (!customer.phone.trim()) {
-      addError(errors, 'Clientes', customer.rowNumber, 'telefono',
-        'El teléfono es obligatorio.');
-    }
   }
 
   // PRÉSTAMOS

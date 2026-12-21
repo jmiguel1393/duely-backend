@@ -12,7 +12,8 @@
     "db:migrate-multiple-loans": "tsx src/scripts/migrate-multiple-loans.ts",
     "db:migrate-follow-ups": "tsx src/scripts/migrate-installment-follow-ups.ts",
     "seed:admins": "tsx src/scripts/seed-admins.ts",
-    "user:create": "tsx src/scripts/create-user.ts"
+    "user:create": "tsx src/scripts/create-user.ts",
+    "db:migrate-customer-phone": "tsx src/scripts/migrate-customer-phone.ts"
   },
   "repository": {
     "type": "git",
