@@ -655,17 +655,35 @@ export async function updatePendingPayment(
     if (input.observations !== undefined) addAssignment('observations', input.observations);
     assignments.push('updated_at = NOW()');
 
+    if (newPaymentId !== paymentId) {
+      await client.query(
+        `DELETE FROM payment_allocations
+         WHERE company_id = $1 AND payment_id = $2 AND loan_id = $3`,
+        [companyId, paymentId, payment.loan_id]
+      );
+    }
+
     await client.query(
       `UPDATE payments SET ${assignments.join(', ')}
        WHERE company_id = $1 AND id = $2 AND status = 'PENDING'`,
       values
     );
-    await client.query(
-      `UPDATE payment_allocations
-       SET payment_id = $6, principal_amount = $4, interest_amount = $5
-       WHERE company_id = $1 AND payment_id IN ($2, $6) AND loan_id = $3`,
-      [companyId, paymentId, payment.loan_id, amounts.principal_allocation, amounts.interest_allocation, newPaymentId]
-    );
+
+    if (newPaymentId !== paymentId) {
+      await client.query(
+        `INSERT INTO payment_allocations
+         (company_id, payment_id, loan_id, installment_id, principal_amount, interest_amount)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [companyId, newPaymentId, payment.loan_id, payment.installment_id,
+          amounts.principal_allocation, amounts.interest_allocation]
+      );
+    } else {
+      await client.query(
+        `UPDATE payment_allocations SET principal_amount = $4, interest_amount = $5
+         WHERE company_id = $1 AND payment_id = $2 AND loan_id = $3`,
+        [companyId, paymentId, payment.loan_id, amounts.principal_allocation, amounts.interest_allocation]
+      );
+    }
     const updated = await getPendingPayment(client, companyId, newPaymentId);
     await client.query('COMMIT');
     return { kind: 'updated' as const, payment: updated };
